@@ -17,6 +17,16 @@ describe('pairing errors', () => {
     );
   });
 
+  it("explains Expo's fetch failures: a timeout, cancel or unreachable address", () => {
+    // expo/src/winter/fetch/FetchErrors.ts: a plain Error, message prefixed.
+    for (const message of [
+      'fetch failed: Fetch request has been canceled',
+      'fetch failed: The operation was aborted.',
+      'fetch failed: Failed to connect to /100.64.0.99:8787',
+    ])
+      expect(pairingError(new Error(message))).toBe(unreachable);
+  });
+
   it('explains an address nothing answers on', () => {
     expect(pairingError(new TypeError('Network request failed'))).toBe(
       unreachable,

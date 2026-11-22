@@ -10,13 +10,16 @@ export function errorMessage(error: unknown, mutation = false): string {
 }
 /**
  * A failed pairing, for the person typing. The app's own messages (address,
- * token, name, secure storage) are plain Errors and shown as written; a
- * network failure (TypeError), a timeout or cancel (AbortError) and the
- * bridge's answers go through errorMessage.
+ * token, name, secure storage) are plain Errors and shown as written. Network
+ * failures, timeouts and cancels go through errorMessage: Expo's fetch rejects
+ * with a plain Error whose message starts "fetch failed:" (FetchError in
+ * expo/src/winter/fetch), other fetches with a TypeError or an AbortError. So
+ * do the bridge's own answers.
  */
 export function pairingError(reason: unknown) {
   return reason instanceof Error &&
     reason.name === 'Error' &&
+    !reason.message.startsWith('fetch failed') &&
     !ServerError.is(reason) &&
     !CombinedGraphQLErrors.is(reason)
     ? reason.message
