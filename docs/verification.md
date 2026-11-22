@@ -1,5 +1,18 @@
 # Verification — October 15, 2026
 
+## Version 0.9.0: review fixes — November 22, 2026
+
+- Why: a project review found confirmed bugs; the user asked to fix them and ship. Released together with sessions in any folder (below).
+- Automated: 337 tests. Each fix has a test that failed on the old code first: a Herdr that stops answering `agent.start`, `agent.get` or process checks no longer runs a start or terminal past its 38 s budget, and no `agent.start` is sent with under 3 s left; a response body that fails answers 500 instead of an unhandled rejection; shutdown waits for requests and Hermes tool calls in flight, answers 503 and closes kept-alive connections; a new Hermes conversation fails instead of hanging (host exit, 30 s, close) and refuses messages meanwhile; Hermes never restarts after close; unexpected errors are logged with field, class and code location only; the token path is the checkout's `.local` when started from another folder; dictation errors only reach the dictating screen; pairing gives up after 15 s, can be cancelled, saves nothing when cancelled after the bridge answered, and shows the Tailscale help for timeouts and unreachable addresses.
+- `npm run integration` against Herdr 0.9.5 (disposable named session, stand-in agents), before and after the review fixes: snapshot, terminal text, new session with its first task, terminals, home workspace, folder browsing, and the Hermes host with a fake model all passed.
+- Release APK 0.9.0 (code 10, arm64-v8a + x86_64, upload key) installed over 0.5.0 on the read-only `herdr-mobile-test` emulator (headless), with a test bridge on `127.0.0.1` (started from the checkout root, own token, Hermes and starting Herdr off) backed by a disposable Herdr 0.9.5 session, and a local listener that accepts connections and never answers:
+  - Pairing with the silent address: **cancel** appeared while checking; tapping it stopped the check within a second with no error. Left alone, the check gave up after about 15 s (19 s measured, including screen reads; previously 45 s).
+  - That build showed Expo's raw `fetch failed: Fetch request has been canceled` for the timeout: Expo 57's fetch rejects with a plain `Error` whose message starts `fetch failed:`, which `pairingError` did not recognize. Fixed (with a test) and rebuilt; on the rebuilt APK the same check ended after about 15 s with "Cannot reach the bridge. Check Tailscale on both devices, …".
+  - Pairing with the test bridge succeeded; settings → **forget connection** asked "forget 127.0.0.1?", **keep connection** kept it, and confirming removed it and returned to pairing.
+  - One "app not responding" dialog appeared while the host was saturated (load average 67 on 20 cores from a Gradle build and other workloads; `Input dispatching timed out … FocusEvent`); the app was idle at 4 % CPU and none recurred in the later checks, including on the rebuilt APK.
+- Independent review of the fixes: see review.md (two important findings and five minor, fixed).
+- Not checked on a physical phone.
+
 ## Sessions in any folder (after 0.8.0) — November 9, 2026
 
 - Why: the user wanted a session in a project folder that was not open in Herdr; the sheet only offered open projects and the home folder.

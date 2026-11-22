@@ -60,3 +60,8 @@
 - Independent review found that every connection error counted as "not running", which could start a second Herdr over a frozen one; fixed with the separate `not_running` code. Also fixed: the untracked detached child, inherited npm and tmux variables, unit names, and the card losing its state when the poll's error changed. Evidence in docs/verification.md.
 - Not changed: pairing a new machine fails while its Herdr is down.
 - Released as 0.8.0 (code 9). 263 tests pass. Release APK (arm64, upload key) sent to the user over Telegram; no Play bundle built yet.
+
+## Review fixes (0.9.0)
+
+- User asked which improvements the project could get, then to fix the confirmed bugs now and ship them. Fixed test-first (each new test failed on the old code): the shared start budget, the HTTP double-write crash, shutdown draining, the hanging new Hermes conversation, error logging, checkout-relative config paths, dictation errors on hidden screens, the 45 s uncancellable pairing check with raw network errors, and one-tap forget. Details and the independent review's follow-ups are in docs/review.md.
+- Released together with sessions in any folder (merged after 0.8.0) as 0.9.0 (code 10).
