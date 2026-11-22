@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyBridge } from './graphql';
+import { pairMachine } from './pairing';
 
 const connection = { url: 'http://100.64.0.1:8787', token: 't'.repeat(48) };
 /** A bridge address that never answers (a mistyped tailnet IP). */
@@ -69,5 +70,59 @@ describe('verifying a bridge before pairing', () => {
         }),
       }),
     );
+  });
+});
+
+describe('pairing a machine', () => {
+  const answer = () =>
+    Response.json({
+      data: {
+        session: {
+          version: '0.9.4',
+          protocol: 22,
+          workspaces: [],
+          tabs: [],
+          agents: [],
+          panes: [],
+        },
+      },
+    });
+
+  it('saves a bridge that answered, named after its host by default', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => answer()),
+    );
+    const add = vi.fn(async () => ({ machines: [], activeId: 'm1' }));
+    await pairMachine(
+      { add },
+      { url: connection.url, token: connection.token },
+    );
+    expect(add).toHaveBeenCalledWith(
+      '100.64.0.1',
+      'http://100.64.0.1:8787',
+      connection.token,
+    );
+  });
+
+  it('saves nothing when cancelled just after the bridge answered', async () => {
+    const controller = new AbortController();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // The answer is already on its way when the user taps cancel.
+        controller.abort();
+        return answer();
+      }),
+    );
+    const add = vi.fn(async () => ({ machines: [], activeId: 'm1' }));
+    await expect(
+      pairMachine(
+        { add },
+        { url: connection.url, token: connection.token, name: 'Work' },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(add).not.toHaveBeenCalled();
   });
 });

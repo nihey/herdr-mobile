@@ -9,8 +9,9 @@ import {
 } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
 import * as SecureStore from 'expo-secure-store';
-import { createClient, verifyBridge } from './graphql';
-import { normalizeConnection, type Connection } from './connection';
+import { createClient } from './graphql';
+import type { Connection } from './connection';
+import { pairMachine } from './pairing';
 import {
   MachineStore,
   type MachineState,
@@ -128,15 +129,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     machines: summaries,
     client,
     connect: async (url, token, name, signal) =>
-      change(async () => {
-        const settings = normalizeConnection(url, token);
-        await verifyBridge(settings, signal);
-        return store.add(
-          name?.trim() || new URL(settings.url).hostname.slice(0, 64),
-          settings.url,
-          settings.token,
-        );
-      }),
+      change(() => pairMachine(store, { url, token, name }, signal)),
     activate: (id) => change(() => store.activate(id)),
     remove: (id) => change(() => store.remove(id)),
     forget: () =>

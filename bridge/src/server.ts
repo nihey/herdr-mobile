@@ -28,10 +28,14 @@ export function describeUnexpected(error: unknown) {
       ? error.path.join('.')
       : 'request';
   const name = original instanceof Error ? original.name : typeof original;
+  // The stack starts with "name: message", which may span lines: only what
+  // follows it is code locations.
+  const header = original instanceof Error ? String(original) : '';
   const frame =
-    original instanceof Error
+    original instanceof Error && original.stack?.startsWith(header)
       ? original.stack
-          ?.split('\n')
+          .slice(header.length)
+          .split('\n')
           .map((line) => line.trim())
           .find((line) => line.startsWith('at '))
           ?.slice(3)

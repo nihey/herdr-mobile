@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createBridge } from './server.js';
+import { createBridge, describeUnexpected } from './server.js';
 import { HerdrError } from './socket.js';
 import { CoordinatorError, type Coordinator } from './hermes/coordinator.js';
 
@@ -71,6 +71,7 @@ function sessionSetup({
   manifestsFail = false,
   agentProcess = true,
   totalMs = 38000,
+  minStartMs = 0,
   hang = [],
   homeWorkspace = false,
   homeDir = '/home/tester',
@@ -86,6 +87,7 @@ function sessionSetup({
   /** Whether the launched CLI keeps running in the pane's foreground. */
   agentProcess?: boolean;
   totalMs?: number;
+  minStartMs?: number;
   /** Methods Herdr never answers: they fail when the bridge stops waiting. */
   hang?: string[];
   /** Whether a `phone` workspace (whose shell has left the home folder) exists. */
@@ -112,6 +114,7 @@ function sessionSetup({
       shellTimeoutMs: 1000,
       exitGraceMs: 0,
       totalMs,
+      minStartMs,
     },
     request: async (method, params = {}, timeoutMs) => {
       if (hang.includes(method)) {
@@ -691,6 +694,17 @@ describe('authenticated GraphQL bridge', () => {
       tabId: 'w1:t9',
     });
     expect(body.errors[0].message).toContain('did not start');
+  });
+  it('never starts the agent with too little time left to hear back', async () => {
+    const { query, calls } = sessionSetup({ totalMs: 500, minStartMs: 1000 });
+    const { body } = await query(
+      'mutation { startSession(workspaceId:"w1", kind:"claude", name:"claude-2") { paneId } }',
+    );
+    expect(calls.map((c) => c.method)).not.toContain('agent.start');
+    expect(body.errors[0].extensions).toMatchObject({
+      code: 'start_timeout',
+      paneId: 'w1:p9',
+    });
   });
   it('opens a terminal within the time limit when Herdr stops answering process checks', async () => {
     const { query } = sessionSetup({
@@ -1390,6 +1404,13 @@ describe('unexpected errors', () => {
     expect(lines[0]).toContain('output');
     expect(lines[0]).toContain('Error');
     expect(lines.join('\n')).not.toContain('secret terminal text');
+  });
+  it('never logs a message that looks like a stack frame', async () => {
+    const error = new Error('secret\n    at terminal text');
+    expect(describeUnexpected(error)).not.toContain('terminal text');
+    expect(describeUnexpected(error)).toMatch(
+      /^Bridge error in request: Error/,
+    );
   });
   it('logs nothing for errors the app is meant to see', async () => {
     const lines: string[] = [];

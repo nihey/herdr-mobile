@@ -21,11 +21,13 @@ export function PairMachineModal({
   const [error, setError] = useState('');
   const submitting = useRef(false);
   const checking = useRef<AbortController | null>(null);
+  const [cancellable, setCancellable] = useState(false);
   const pair = async () => {
     if (submitting.current) return;
     submitting.current = true;
     const controller = new AbortController();
     checking.current = controller;
+    setCancellable(true);
     setError('');
     try {
       await connect(url, token, name, controller.signal);
@@ -38,6 +40,7 @@ export function PairMachineModal({
     } finally {
       submitting.current = false;
       checking.current = null;
+      setCancellable(false);
     }
   };
   return (
@@ -92,7 +95,7 @@ export function PairMachineModal({
         disabled={!name.trim() || !url.trim() || !token.trim()}
         onPress={() => void pair()}
       />
-      {busy && !!checking.current && (
+      {cancellable && (
         <Button
           title="cancel"
           variant="secondary"

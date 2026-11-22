@@ -220,7 +220,7 @@ export const START_HOME_SESSION = gql`
     }
   }
 `;
-// Any folder on the computer (bridge after 0.8.0). Separate operations, so
+// Any folder on the computer (0.9.0 bridge). Separate operations, so
 // an older bridge still serves projects and the home folder.
 export const FOLDERS = gql`
   query Folders($path: String) {

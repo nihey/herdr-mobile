@@ -74,6 +74,11 @@ export type StartTiming = {
   /** How long the shell must be alone again before a launch counts as failed. */
   exitGraceMs: number;
   totalMs: number;
+  /**
+   * The least time left for agent.start to be sent at all: with less, its
+   * answer could not arrive in time and the start would be uncertain.
+   */
+  minStartMs?: number;
 };
 export const defaultStartTiming: StartTiming = {
   pollMs: 100,
@@ -81,6 +86,7 @@ export const defaultStartTiming: StartTiming = {
   shellTimeoutMs: 8000,
   exitGraceMs: 2000,
   totalMs: 38000,
+  minStartMs: 3000,
 };
 export type StartedSession = {
   paneId: string;
@@ -426,7 +432,8 @@ export function createActions(
       });
     };
     // Nothing has been asked of the pane yet, so this failure is certain.
-    if (total.left() <= 0)
+    const left = total.left();
+    if (left <= 0 || left < (timing.minStartMs ?? 0))
       throw failed(
         new HerdrError(
           'start_timeout',

@@ -14,12 +14,25 @@ export type FetchApp = (request: Request) => Promise<Response>;
  */
 export function createHttpServer(app: FetchApp) {
   let active = 0;
+  let closing = false;
   const idle: (() => void)[] = [];
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 },
     (incoming, outgoing) => {
+      // A kept-alive connection outlives server.close(): refuse anything new
+      // on it rather than start work that the exit would cut off.
+      if (closing) {
+        outgoing.writeHead(503, {
+          'content-type': 'application/json',
+          connection: 'close',
+        });
+        outgoing.end(
+          '{"errors":[{"message":"The bridge is restarting. Try again in a moment."}]}',
+        );
+        return;
+      }
       active++;
-      void handle(app, incoming, outgoing).finally(() => {
+      void handle(app, incoming, outgoing, () => closing).finally(() => {
         if (--active === 0) for (const done of idle.splice(0)) done();
       });
     },
@@ -33,6 +46,7 @@ export function createHttpServer(app: FetchApp) {
      * flight. True when they all finished.
      */
     drain(timeoutMs: number): Promise<boolean> {
+      closing = true;
       server.close();
       server.closeIdleConnections();
       if (active === 0) return Promise.resolve(true);
@@ -51,6 +65,7 @@ async function handle(
   app: FetchApp,
   incoming: IncomingMessage,
   outgoing: ServerResponse,
+  closing: () => boolean,
 ) {
   try {
     const headers = new Headers();
@@ -70,7 +85,10 @@ async function handle(
     );
     // The whole body first, so a failure while reading it can still answer.
     const body = Buffer.from(await response.arrayBuffer());
-    outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+    const answer = Object.fromEntries(response.headers);
+    // Shutting down: this connection carries nothing after this answer.
+    if (closing()) answer.connection = 'close';
+    outgoing.writeHead(response.status, answer);
     outgoing.end(body);
   } catch {
     if (outgoing.headersSent) {

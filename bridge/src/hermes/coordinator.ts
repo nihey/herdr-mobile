@@ -86,6 +86,8 @@ export function createCoordinator(options: {
   /** How long a stopped turn may take to confirm before Hermes is restarted. */
   stopGraceMs?: number;
   startTimeoutMs?: number;
+  /** How long a new conversation may take, under the app's 45 s request limit. */
+  resetTimeoutMs?: number;
   restartDelayMs?: number;
   now?: () => Date;
 }) {
@@ -93,9 +95,15 @@ export function createCoordinator(options: {
   const turnTimeoutMs = options.turnTimeoutMs ?? 10 * 60 * 1000;
   const stopGraceMs = options.stopGraceMs ?? 5000;
   const startTimeoutMs = options.startTimeoutMs ?? 90000;
+  const resetTimeoutMs = options.resetTimeoutMs ?? 30000;
   const restartDelayMs = options.restartDelayMs ?? 30000;
   let startTimer: NodeJS.Timeout | undefined;
   let launched = false;
+  /** The bridge is stopping: Hermes never starts again. */
+  let closed = false;
+  /** Tool calls under way, which shutting down waits for. */
+  let running = 0;
+  const idle: (() => void)[] = [];
   let host: HermesHost | null = null;
   let generation = 0;
   let status: Conversation['status'] = 'starting';
@@ -214,7 +222,7 @@ export function createCoordinator(options: {
     }, startTimeoutMs);
   }
   function ensureStarted() {
-    if (host) return;
+    if (closed || host) return;
     if (status === 'unavailable' && now().getTime() - failedAt < restartDelayMs)
       return;
     launch(chooseModel());
@@ -351,6 +359,13 @@ export function createCoordinator(options: {
       launch(choice ?? chooseModel());
     }, stopGraceMs);
   }
+  function closeForGood() {
+    closed = true;
+    clearTimeout(startTimer);
+    if (current) current.cancelled = true;
+    retire(host);
+    unavailable('The bridge is stopping.');
+  }
   async function handle(from: HermesHost, message: HostOut) {
     switch (message.type) {
       case 'ready':
@@ -370,11 +385,13 @@ export function createCoordinator(options: {
         // Only the running, unstopped user turn may change anything.
         const turn =
           current?.id === message.turnId && !current.cancelled ? current : null;
-        const outcome = await options.tools.run(
-          turn,
-          message.name,
-          message.args,
-        );
+        running++;
+        let outcome;
+        try {
+          outcome = await options.tools.run(turn, message.name, message.args);
+        } finally {
+          if (--running === 0) for (const done of idle.splice(0)) done();
+        }
         if (outcome.ok && outcome.chip && turn)
           turn.reply.chips.push(outcome.chip);
         from.send({
@@ -478,16 +495,25 @@ export function createCoordinator(options: {
         unavailable(
           'Hermes did not start the new conversation in time. It will try again shortly.',
         );
-      }, startTimeoutMs);
+      }, resetTimeoutMs);
       await ready;
     },
-    close() {
-      clearTimeout(startTimer);
-      if (current) clearTimeout(current.timer);
-      retire(host);
-      settleReset(
-        new CoordinatorError('hermes_unavailable', 'The bridge is stopping.'),
-      );
+    /**
+     * Stop Hermes for good (the bridge is stopping). The running request is
+     * stopped: its tool calls see it cancelled and change nothing further.
+     */
+    close: closeForGood,
+    /** close(), then wait up to `timeoutMs` for tool calls under way. */
+    drain(timeoutMs: number): Promise<boolean> {
+      closeForGood();
+      if (running === 0) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), timeoutMs);
+        idle.push(() => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
     },
   };
 }

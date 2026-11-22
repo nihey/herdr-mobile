@@ -1,3 +1,4 @@
+import { Agent, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHttpServer, type FetchApp } from './http.js';
@@ -21,7 +22,33 @@ async function listen(app: FetchApp) {
       headers: { 'content-type': 'application/json' },
       body: '{}',
     });
-  return { http, post };
+  /** A request over one kept-alive connection, as the phone's HTTP client keeps them. */
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const keptAlive = () =>
+    new Promise<{ status?: number; connection?: string }>((resolve, reject) => {
+      const outgoing = request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/graphql',
+          method: 'POST',
+          agent,
+          headers: { 'content-type': 'application/json' },
+        },
+        (incoming) => {
+          incoming.resume();
+          incoming.on('end', () =>
+            resolve({
+              status: incoming.statusCode,
+              connection: incoming.headers.connection,
+            }),
+          );
+        },
+      );
+      outgoing.on('error', reject);
+      outgoing.end('{}');
+    });
+  return { http, post, keptAlive };
 }
 
 function deferred() {
@@ -81,6 +108,26 @@ describe('bridge HTTP server', () => {
     const begun = Date.now();
     expect(await http.drain(100)).toBe(false);
     expect(Date.now() - begun).toBeLessThan(1000);
+  });
+
+  it('serves nothing more on a kept-alive connection once shutting down', async () => {
+    const release = deferred();
+    let calls = 0;
+    const { http, keptAlive } = await listen(async () => {
+      calls++;
+      await release.promise;
+      return Response.json({ data: {} });
+    });
+    const first = keptAlive();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const draining = http.drain(5000);
+    release.resolve();
+    expect(await first).toMatchObject({ status: 200, connection: 'close' });
+    // Refused, either at the door or with 503: never run.
+    const second = await keptAlive().catch((error: Error) => error);
+    if (!(second instanceof Error)) expect(second.status).toBe(503);
+    expect(calls).toBe(1);
+    expect(await draining).toBe(true);
   });
 
   it('shuts down at once with nothing in flight', async () => {

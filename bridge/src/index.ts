@@ -71,12 +71,14 @@ if (process.argv.includes('--pairing')) {
       `Herdr Mobile bridge: http://${config.host}:${config.port}/graphql\nPairing token file: ${config.tokenFile}\nShow pairing settings: npm run pairing -w bridge\nHerdr socket: ${config.socketPath}`,
     );
   });
-  // Requests in flight (a start takes up to 38 s) finish first, within the
+  // Requests and Hermes tool calls in flight (a start takes up to 38 s)
+  // finish first, within the
   // app's 45 s timeout and systemd's default 90 s stop timeout. A second
   // signal stops the bridge at once.
   const shutdown = () => {
-    hermes.close();
-    void http.drain(45000).then(() => process.exit(0));
+    void Promise.all([hermes.drain(45000), http.drain(45000)]).then(() =>
+      process.exit(0),
+    );
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
