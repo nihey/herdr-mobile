@@ -3,10 +3,18 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * The checkout's ignored .local folder, found from this file (bridge/src or
+ * bridge/dist) rather than the working directory, so starting the bridge from
+ * another folder never creates a second token or Hermes state.
+ */
+const localDir = fileURLToPath(new URL('../../.local/', import.meta.url));
 
 export function loadConfig() {
   const tokenFile = resolve(
-    process.env.HERDR_MOBILE_TOKEN_FILE ?? '../.local/pairing-token',
+    process.env.HERDR_MOBILE_TOKEN_FILE ?? resolve(localDir, 'pairing-token'),
   );
   let token = process.env.HERDR_MOBILE_TOKEN?.trim();
   if (!token) {
@@ -56,7 +64,8 @@ export function loadConfig() {
       resolve(homedir(), '.hermes/hermes-agent/venv/bin/python'),
     /** Session ID and verified model only; never conversation text. */
     hermesStateFile: resolve(
-      process.env.HERDR_MOBILE_HERMES_STATE ?? '../.local/hermes-state.json',
+      process.env.HERDR_MOBILE_HERMES_STATE ??
+        resolve(localDir, 'hermes-state.json'),
     ),
     /** Codex's config, for the coordinator's model. */
     codexConfig: resolve(

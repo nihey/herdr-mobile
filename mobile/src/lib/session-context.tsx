@@ -9,14 +9,14 @@ import {
 } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
 import * as SecureStore from 'expo-secure-store';
-import { createClient, SESSION } from './graphql';
-import { normalizeConnection, type Connection } from './connection';
+import { createClient } from './graphql';
+import type { Connection } from './connection';
+import { pairMachine } from './pairing';
 import {
   MachineStore,
   type MachineState,
   type MachineSummary,
 } from './machines';
-import type { Session } from './types';
 import { refreshAgentWidget } from '@/widget/update';
 
 type Client = ReturnType<typeof createClient>;
@@ -28,7 +28,13 @@ type Context = {
   client: Client | null;
   machines: MachineSummary[];
   activeMachine: MachineSummary | null;
-  connect: (url: string, token: string, name?: string) => Promise<void>;
+  /** Verifies the bridge (cancelled by `signal`), then saves and activates it. */
+  connect: (
+    url: string,
+    token: string,
+    name?: string,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   activate: (id: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
   forget: () => Promise<void>;
@@ -122,21 +128,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     activeMachine: summaries.find((m) => m.id === state.activeId) ?? null,
     machines: summaries,
     client,
-    connect: async (url, token, name) =>
-      change(async () => {
-        const settings = normalizeConnection(url, token);
-        const probe = createClient(settings);
-        try {
-          await probe.query<{ session: Session }>({ query: SESSION });
-          return await store.add(
-            name?.trim() || new URL(settings.url).hostname.slice(0, 64),
-            settings.url,
-            settings.token,
-          );
-        } finally {
-          probe.stop();
-        }
-      }),
+    connect: async (url, token, name, signal) =>
+      change(() => pairMachine(store, { url, token, name }, signal)),
     activate: (id) => change(() => store.activate(id)),
     remove: (id) => change(() => store.remove(id)),
     forget: () =>

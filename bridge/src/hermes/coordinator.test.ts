@@ -443,3 +443,116 @@ describe('Hermes coordinator', () => {
     ]);
   });
 });
+
+describe('starting a new Hermes conversation', () => {
+  /** How a reset ended, or 'pending' if it has not after a short wait. */
+  const outcome = (reset: Promise<void>, waitMs = 50) =>
+    Promise.race([
+      reset.then(
+        () => 'resolved',
+        (error: CoordinatorError) => error.code,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), waitMs)),
+    ]);
+
+  it('starts the new conversation when Hermes is ready again', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(host().last('new')).toEqual({ type: 'new' });
+    host().ready({ sessionId: 's2' });
+    expect(await outcome(reset)).toBe('resolved');
+    expect(coordinator.conversation().status).toBe('ready');
+  });
+
+  it('fails when Hermes stops before the new conversation is ready', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    host().exit(1);
+    expect(await outcome(reset)).toBe('hermes_unavailable');
+  });
+
+  it('gives up when the new conversation never becomes ready', async () => {
+    const { coordinator, host } = setup({ extra: { resetTimeoutMs: 20 } });
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(await outcome(reset, 500)).toBe('hermes_unavailable');
+    expect(host().stopped).toBe(true);
+    expect(coordinator.conversation().status).toBe('unavailable');
+  });
+
+  it('ends a pending new conversation when the bridge closes', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    coordinator.close();
+    expect(await outcome(reset)).toBe('hermes_unavailable');
+  });
+
+  it('refuses messages and a second reset while the new conversation starts', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(() => coordinator.send('hello')).toThrow(
+      expect.objectContaining({ code: 'hermes_unavailable' }),
+    );
+    expect(await outcome(coordinator.reset())).toBe('hermes_unavailable');
+    expect(host().sent.filter((m) => m.type === 'turn')).toEqual([]);
+    host().ready({ sessionId: 's2' });
+    expect(await outcome(reset)).toBe('resolved');
+  });
+});
+
+describe('closing the bridge', () => {
+  it('never starts Hermes again and refuses messages', () => {
+    const { coordinator, hosts, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    coordinator.close();
+    expect(coordinator.conversation().status).toBe('unavailable');
+    expect(hosts).toHaveLength(1);
+    expect(() => coordinator.send('hello')).toThrow(
+      expect.objectContaining({ code: 'hermes_unavailable' }),
+    );
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('stops the running request and waits for the tool call under way', async () => {
+    let finish!: () => void;
+    let seen: Turn | null = null;
+    const { coordinator, host } = setup({
+      run: async (turn) => {
+        seen = turn;
+        await new Promise<void>((resolve) => (finish = resolve));
+        return { ok: true, result: '{}' };
+      },
+    });
+    coordinator.conversation();
+    host().ready();
+    const turnId = coordinator.send('start a claude');
+    host().emit({
+      type: 'tool_call',
+      turnId,
+      callId: 'c1',
+      name: 'start_agent',
+      args: {},
+    });
+    await flush();
+    let drained: boolean | null = null;
+    const draining = coordinator.drain(5000).then((done) => (drained = done));
+    await flush();
+    // The tool sees the request stopped, so it starts nothing further.
+    expect(seen).toMatchObject({ cancelled: true });
+    expect(drained).toBeNull();
+    finish();
+    await draining;
+    expect(drained).toBe(true);
+    expect(coordinator.conversation().messages.at(-1)?.stopped).toBe(true);
+  });
+});

@@ -22,6 +22,9 @@ export function connectFailureCode(errno: string | undefined, sent: boolean) {
     : 'unavailable';
 }
 
+/** How long a Herdr call waits for its answer unless told otherwise. */
+export const DEFAULT_TIMEOUT_MS = 8000;
+
 export class HerdrClient {
   constructor(
     private readonly path: string,
@@ -31,7 +34,7 @@ export class HerdrClient {
   request<T = Record<string, unknown>>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs = this.options.timeoutMs ?? 8000,
+    timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       const id = randomUUID();

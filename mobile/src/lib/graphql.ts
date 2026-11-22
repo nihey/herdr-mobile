@@ -1,8 +1,15 @@
 import { ApolloClient, InMemoryCache, HttpLink, gql } from '@apollo/client';
 import type { Connection } from './connection';
 
-/** `timeout` bounds each request; the widget's task must end within 30 s. */
-export function createClient(connection: Connection, timeout = 45000) {
+/**
+ * `timeout` bounds each request; the widget's task must end within 30 s.
+ * `signal` cancels every request of this client (a pairing check).
+ */
+export function createClient(
+  connection: Connection,
+  timeout = 45000,
+  signal?: AbortSignal,
+) {
   return new ApolloClient({
     cache: new InMemoryCache(),
     link: new HttpLink({
@@ -11,15 +18,18 @@ export function createClient(connection: Connection, timeout = 45000) {
       fetch: async (uri, options) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
-        const externalSignal = options?.signal;
+        const signals = [options?.signal, signal];
         const abort = () => controller.abort();
-        if (externalSignal?.aborted) controller.abort();
-        externalSignal?.addEventListener('abort', abort);
+        for (const external of signals) {
+          if (external?.aborted) controller.abort();
+          external?.addEventListener('abort', abort);
+        }
         try {
           return await fetch(uri, { ...options, signal: controller.signal });
         } finally {
           clearTimeout(timer);
-          externalSignal?.removeEventListener('abort', abort);
+          for (const external of signals)
+            external?.removeEventListener('abort', abort);
         }
       },
     }),
@@ -28,6 +38,24 @@ export function createClient(connection: Connection, timeout = 45000) {
       watchQuery: { fetchPolicy: 'no-cache' },
     },
   });
+}
+/**
+ * How long pairing waits for a bridge: enough for Tailscale's first
+ * connection and the bridge's own 8 s wait for Herdr, while a mistyped
+ * address fails long before the 45 s request limit.
+ */
+const PAIRING_TIMEOUT_MS = 15000;
+/** Checks a bridge answers with this token before it is saved; `signal` cancels. */
+export async function verifyBridge(
+  connection: Connection,
+  signal?: AbortSignal,
+) {
+  const probe = createClient(connection, PAIRING_TIMEOUT_MS, signal);
+  try {
+    await probe.query({ query: SESSION });
+  } finally {
+    probe.stop();
+  }
 }
 export const SESSION = gql`
   query Session {
@@ -192,7 +220,7 @@ export const START_HOME_SESSION = gql`
     }
   }
 `;
-// Any folder on the computer (bridge after 0.8.0). Separate operations, so
+// Any folder on the computer (0.9.0 bridge). Separate operations, so
 // an older bridge still serves projects and the home folder.
 export const FOLDERS = gql`
   query Folders($path: String) {

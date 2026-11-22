@@ -60,6 +60,8 @@ export function AgentsScreen() {
   const [settings, setSettings] = useState(false);
   const [help, setHelp] = useState(false);
   const [forgetError, setForgetError] = useState('');
+  // Forgetting asks first, as removing a machine does.
+  const [confirmForget, setConfirmForget] = useState(false);
   const [widgetHint, setWidgetHint] = useState('');
   const [startPane, setStartPane] = useState<Pane | null>(null);
   const matches = (workspaceId: string, content: string) =>
@@ -506,6 +508,8 @@ export function AgentsScreen() {
         onClose={() => {
           setSettings(false);
           setWidgetHint('');
+          setConfirmForget(false);
+          setForgetError('');
         }}
       >
         <Text selectable style={s.body}>
@@ -542,18 +546,44 @@ export function AgentsScreen() {
           </>
         )}
         {!!forgetError && <Notice message={forgetError} danger />}
-        <Button
-          title="forget connection"
-          variant="danger"
-          disabled={busy}
-          onPress={() => {
-            void forget().catch(() =>
-              setForgetError(
-                'Could not clear secure storage. Please try again.',
-              ),
-            );
-          }}
-        />
+        {confirmForget ? (
+          <>
+            <Text style={s.body}>
+              forget {activeMachine?.name ?? 'this machine'}?
+            </Text>
+            <Button
+              title="forget connection"
+              accessibilityLabel={`Forget ${activeMachine?.name ?? 'this machine'}`}
+              variant="danger"
+              busy={busy}
+              onPress={() => {
+                void forget()
+                  .then(() => setConfirmForget(false))
+                  .catch(() =>
+                    setForgetError(
+                      'Could not clear secure storage. Please try again.',
+                    ),
+                  );
+              }}
+            />
+            <Button
+              title="keep connection"
+              variant="secondary"
+              disabled={busy}
+              onPress={() => setConfirmForget(false)}
+            />
+          </>
+        ) : (
+          <Button
+            title="forget connection"
+            variant="danger"
+            disabled={busy}
+            onPress={() => {
+              setForgetError('');
+              setConfirmForget(true);
+            }}
+          />
+        )}
         <Text style={s.muted}>
           This removes saved pairing settings from this phone. Your agents keep
           running on your computer.

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { GraphQLError, NoSchemaIntrospectionCustomRule, visit } from 'graphql';
-import { createYoga, type Plugin } from 'graphql-yoga';
+import { createYoga, maskError, type Plugin } from 'graphql-yoga';
 import { buildSchema, type RequestHerdr, type StartTiming } from './schema.js';
 import type { DiscoveredMachine } from './discovery.js';
 import type { Coordinator } from './hermes/coordinator.js';
@@ -16,6 +16,32 @@ function authenticated(header: string | null, token: string) {
 }
 const jsonError = (status: number, message: string) =>
   Response.json({ errors: [{ message }] }, { status });
+/**
+ * Where an unexpected error happened: the field, the error's class and the
+ * code location. Never its message, which may hold terminal text or prompts.
+ */
+export function describeUnexpected(error: unknown) {
+  const original =
+    error instanceof GraphQLError ? (error.originalError ?? error) : error;
+  const path =
+    error instanceof GraphQLError && error.path
+      ? error.path.join('.')
+      : 'request';
+  const name = original instanceof Error ? original.name : typeof original;
+  // The stack starts with "name: message", which may span lines: only what
+  // follows it is code locations.
+  const header = original instanceof Error ? String(original) : '';
+  const frame =
+    original instanceof Error && original.stack?.startsWith(header)
+      ? original.stack
+          .slice(header.length)
+          .split('\n')
+          .map((line) => line.trim())
+          .find((line) => line.startsWith('at '))
+          ?.slice(3)
+      : undefined;
+  return `Bridge error in ${path}: ${name}${frame ? ` at ${frame}` : ''}`;
+}
 
 export function createBridge(options: {
   token: string;
@@ -28,7 +54,10 @@ export function createBridge(options: {
   hermes?: Coordinator;
   /** Starts Herdr when it is not running; without one, startHerdr is refused. */
   startHerdr?: StartHerdr;
+  /** Where unexpected errors are reported (see describeUnexpected). */
+  log?: (line: string) => void;
 }) {
+  const log = options.log ?? ((line: string) => console.error(line));
   if (options.token.length < 32)
     throw new Error('Bridge token must contain at least 32 characters.');
   const limits: Plugin = {
@@ -68,7 +97,14 @@ export function createBridge(options: {
     logging: false,
     cors: false,
     batching: false,
-    maskedErrors: true,
+    // The app sees "Unexpected error."; the bridge's log says where it was.
+    maskedErrors: {
+      maskError(error, message, isDev) {
+        const masked = maskError(error, message, isDev);
+        if (masked !== error) log(describeUnexpected(error));
+        return masked;
+      },
+    },
     plugins: [limits],
   });
   return async (request: Request): Promise<Response> => {

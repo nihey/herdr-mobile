@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Text } from 'react-native';
 import { router } from 'expo-router';
 import { useSession } from '@/lib/session-context';
-import { errorMessage } from '@/lib/errors';
+import { pairingError } from '@/lib/errors';
 import { Button, Field, Notice, s, Sheet } from '@/components/ui';
 
 export function PairMachineModal({
@@ -20,24 +20,27 @@ export function PairMachineModal({
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const submitting = useRef(false);
+  const checking = useRef<AbortController | null>(null);
+  const [cancellable, setCancellable] = useState(false);
   const pair = async () => {
     if (submitting.current) return;
     submitting.current = true;
+    const controller = new AbortController();
+    checking.current = controller;
+    setCancellable(true);
     setError('');
     try {
-      await connect(url, token, name);
+      await connect(url, token, name, controller.signal);
       onClose();
       router.replace('/');
     } catch (reason) {
-      setError(
-        reason instanceof Error &&
-          !reason.message.includes('status code') &&
-          !reason.message.includes('fetch')
-          ? reason.message
-          : errorMessage(reason),
-      );
+      // Cancelled by the user: nothing to report.
+      if (controller.signal.aborted) return;
+      setError(pairingError(reason));
     } finally {
       submitting.current = false;
+      checking.current = null;
+      setCancellable(false);
     }
   };
   return (
@@ -45,7 +48,10 @@ export function PairMachineModal({
       title="add a machine"
       visible
       onClose={() => {
-        if (!busy) onClose();
+        // Closing cancels a check that is under way; a save is never cut off.
+        if (checking.current) checking.current.abort();
+        else if (busy) return;
+        onClose();
       }}
     >
       <Text style={s.muted}>
@@ -89,6 +95,14 @@ export function PairMachineModal({
         disabled={!name.trim() || !url.trim() || !token.trim()}
         onPress={() => void pair()}
       />
+      {cancellable && (
+        <Button
+          title="cancel"
+          variant="secondary"
+          accessibilityLabel="Cancel adding this machine"
+          onPress={() => checking.current?.abort()}
+        />
+      )}
       <Text style={s.muted}>
         Pairing checks this bridge before saving. This machine will become your
         active connection.

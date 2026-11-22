@@ -6,6 +6,7 @@ import {
   useSpeechRecognitionEvent,
 } from 'expo-speech-recognition';
 import {
+  dictationError,
   hasLocale,
   joinDictation,
   languageInfo,
@@ -16,7 +17,6 @@ import {
 } from '@/lib/dictation';
 
 const LANGUAGE_KEY = 'herdr.dictation.language';
-const quiet = new Set(['aborted', 'no-speech', 'speech-timeout']);
 
 /**
  * On-device dictation into a draft. Audio never leaves the phone: recognition
@@ -71,22 +71,16 @@ export function useDictation({
   });
 
   useSpeechRecognitionEvent('error', (event) => {
-    if (quiet.has(event.error) || stopping.current) return;
-    if (
-      event.error === 'language-not-supported' &&
-      event.code !== SpeechRecognizerErrorAndroid.ERROR_LANGUAGE_NOT_SUPPORTED
-    ) {
-      setMissing(language);
-      return;
-    }
-    const name = languageInfo(language).name;
-    onError(
-      event.error === 'language-not-supported'
-        ? `This phone's offline speech engine does not support ${name}.`
-        : event.error === 'not-allowed' || event.error === 'service-not-allowed'
-          ? 'Herd Remote needs microphone access to dictate. Allow it in Android Settings › Apps › Herd Remote › Permissions.'
-          : `Dictation stopped: ${event.message}`,
-    );
+    const outcome = dictationError(event, {
+      dictating: !!session.current,
+      stopping: stopping.current,
+      language,
+      unsupportedCode:
+        SpeechRecognizerErrorAndroid.ERROR_LANGUAGE_NOT_SUPPORTED,
+    });
+    if (!outcome) return;
+    if ('missing' in outcome) setMissing(outcome.missing);
+    else onError(outcome.message);
   });
 
   useSpeechRecognitionEvent('end', () => {
