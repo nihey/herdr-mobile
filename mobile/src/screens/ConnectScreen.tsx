@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, ScrollView, Text, View } from 'react-native';
 import { ArrowRight, LockKeyhole } from 'lucide-react-native';
 import { useSession } from '@/lib/session-context';
-import { errorMessage } from '@/lib/errors';
+import { pairingError } from '@/lib/errors';
 import { Button, c, Field, Notice, s, Screen } from '@/components/ui';
 
 export function ConnectScreen() {
@@ -11,20 +11,20 @@ export function ConnectScreen() {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const checking = useRef<AbortController | null>(null);
   const submit = async () => {
+    const controller = new AbortController();
+    checking.current = controller;
     setBusy(true);
     setError('');
     try {
-      await connect(url, token);
+      await connect(url, token, undefined, controller.signal);
     } catch (reason) {
-      setError(
-        reason instanceof Error &&
-          !reason.message.includes('fetch') &&
-          !reason.message.includes('status code')
-          ? reason.message
-          : errorMessage(reason),
-      );
+      // Cancelled by the user: nothing to report.
+      if (controller.signal.aborted) return;
+      setError(pairingError(reason));
     } finally {
+      checking.current = null;
       setBusy(false);
     }
   };
@@ -90,6 +90,14 @@ export function ConnectScreen() {
             disabled={!url.trim() || !token.trim()}
             icon={<ArrowRight size={17} color={c.ink} />}
           />
+          {busy && (
+            <Button
+              title="cancel"
+              variant="secondary"
+              accessibilityLabel="Cancel connecting"
+              onPress={() => checking.current?.abort()}
+            />
+          )}
           <View style={{ flex: 1, minHeight: 12 }} />
           <View style={[s.card, { backgroundColor: 'transparent' }]}>
             <Text style={[s.body, { fontWeight: '700' }]}>

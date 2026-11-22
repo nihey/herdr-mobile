@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  dictationError,
   hasLocale,
   joinDictation,
   nextLanguage,
@@ -45,5 +46,63 @@ describe('dictated text', () => {
     expect(joinDictation('Fix the bug ', 'now')).toBe('Fix the bug now');
     expect(joinDictation('First line\n', 'second')).toBe('First line\nsecond');
     expect(joinDictation('Keep this', '')).toBe('Keep this');
+  });
+});
+
+describe('dictation errors', () => {
+  // Android's SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED.
+  const screen = {
+    dictating: true,
+    stopping: false,
+    language: 'pt-BR' as const,
+    unsupportedCode: 12,
+  };
+
+  it("ignores errors from another screen's dictation", () => {
+    expect(
+      dictationError(
+        { error: 'network', message: 'Network error' },
+        { ...screen, dictating: false },
+      ),
+    ).toBeNull();
+  });
+
+  it('ignores the errors of a stop the user asked for', () => {
+    expect(
+      dictationError(
+        { error: 'client', message: 'Client error' },
+        { ...screen, stopping: true },
+      ),
+    ).toBeNull();
+    expect(
+      dictationError({ error: 'no-speech', message: 'No speech' }, screen),
+    ).toBeNull();
+  });
+
+  it('offers the offline model when the language is not downloaded', () => {
+    expect(
+      dictationError(
+        { error: 'language-not-supported', message: '', code: 13 },
+        screen,
+      ),
+    ).toEqual({ missing: 'pt-BR' });
+  });
+
+  it('reports a language the engine cannot recognize at all', () => {
+    expect(
+      dictationError(
+        { error: 'language-not-supported', message: '', code: 12 },
+        screen,
+      ),
+    ).toEqual({
+      message:
+        "This phone's offline speech engine does not support Portuguese (Brazil).",
+    });
+  });
+
+  it('reports other errors with their reason', () => {
+    expect(
+      dictationError({ error: 'audio', message: 'Audio error' }, screen),
+    ).toEqual({ message: 'Dictation stopped: Audio error' });
   });
 });

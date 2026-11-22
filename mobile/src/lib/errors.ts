@@ -8,3 +8,17 @@ export function errorMessage(error: unknown, mutation = false): string {
     return 'Delivery is uncertain. Read the refreshed terminal before retrying; your action may already have reached Herdr.';
   return 'Cannot reach the bridge. Check Tailscale on both devices, the bridge address, and that the bridge is running.';
 }
+/**
+ * A failed pairing, for the person typing. The app's own messages (address,
+ * token, name, secure storage) are plain Errors and shown as written; a
+ * network failure (TypeError), a timeout or cancel (AbortError) and the
+ * bridge's answers go through errorMessage.
+ */
+export function pairingError(reason: unknown) {
+  return reason instanceof Error &&
+    reason.name === 'Error' &&
+    !ServerError.is(reason) &&
+    !CombinedGraphQLErrors.is(reason)
+    ? reason.message
+    : errorMessage(reason);
+}
