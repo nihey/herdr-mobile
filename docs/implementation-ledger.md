@@ -64,4 +64,4 @@
 ## Review fixes (0.9.0)
 
 - User asked which improvements the project could get, then to fix the confirmed bugs now and ship them. Fixed test-first (each new test failed on the old code): the shared start budget, the HTTP double-write crash, shutdown draining, the hanging new Hermes conversation, error logging, checkout-relative config paths, dictation errors on hidden screens, the 45 s uncancellable pairing check with raw network errors, and one-tap forget. Details and the independent review's follow-ups are in docs/review.md.
-- Released together with sessions in any folder (merged after 0.8.0) as 0.9.0 (code 10).
+- Released together with sessions in any folder (merged after 0.8.0) as 0.9.0 (code 10): merged, pushed, and the user's bridge service restarted on it (same token file). The signed APK (66 MB, arm64-v8a + x86_64) and Play bundle are in `artifacts/`. Not uploaded to Play yet: the screen was in use by another session, and the user chose to skip it for now; a draft internal testing release is open in Play Console. The APK was too large to send in chat (30 MB limit).
