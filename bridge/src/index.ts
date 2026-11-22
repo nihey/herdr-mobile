@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { Readable } from 'node:stream';
 import { createActions, defaultStartTiming } from './actions.js';
 import { loadConfig } from './config.js';
+import { createHttpServer } from './http.js';
 import { createBridge } from './server.js';
 import { HerdrClient } from './socket.js';
 import { createDiscovery } from './discovery.js';
@@ -59,38 +58,8 @@ if (process.argv.includes('--pairing')) {
       }),
     }),
   });
-  const server = createServer(
-    { maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 },
-    async (incoming, outgoing) => {
-      try {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(incoming.headers))
-          if (value)
-            headers.set(name, Array.isArray(value) ? value.join(', ') : value);
-        const init: RequestInit & { duplex?: 'half' } = {
-          method: incoming.method,
-          headers,
-        };
-        if (incoming.method !== 'GET' && incoming.method !== 'HEAD') {
-          init.body = Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-          init.duplex = 'half';
-        }
-        const response = await app(
-          new Request(`http://localhost${incoming.url ?? '/'}`, init),
-        );
-        outgoing.writeHead(
-          response.status,
-          Object.fromEntries(response.headers),
-        );
-        outgoing.end(Buffer.from(await response.arrayBuffer()));
-      } catch {
-        outgoing.writeHead(500, { 'content-type': 'application/json' });
-        outgoing.end('{"errors":[{"message":"Bridge request failed."}]}');
-      }
-    },
-  );
-  server.maxConnections = 32;
-  server.timeout = 45000;
+  const http = createHttpServer(app);
+  const { server } = http;
   server.on('error', (error: NodeJS.ErrnoException) => {
     console.error(
       `Bridge could not listen (${error.code ?? 'unknown'}). Check Tailscale and the configured port.`,
@@ -102,11 +71,12 @@ if (process.argv.includes('--pairing')) {
       `Herdr Mobile bridge: http://${config.host}:${config.port}/graphql\nPairing token file: ${config.tokenFile}\nShow pairing settings: npm run pairing -w bridge\nHerdr socket: ${config.socketPath}`,
     );
   });
+  // Requests in flight (a start takes up to 38 s) finish first, within the
+  // app's 45 s timeout and systemd's default 90 s stop timeout. A second
+  // signal stops the bridge at once.
   const shutdown = () => {
     hermes.close();
-    server.close();
-    server.closeIdleConnections();
-    setTimeout(() => process.exit(0), 2000).unref();
+    void http.drain(45000).then(() => process.exit(0));
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

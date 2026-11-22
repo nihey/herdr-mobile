@@ -111,7 +111,11 @@ export function createCoordinator(options: {
         note?: string;
       })
     | null = null;
-  let pendingReset: (() => void) | null = null;
+  /** A new conversation that is waiting for Hermes to be ready again. */
+  let pendingReset: {
+    resolve: () => void;
+    reject: (error: Error) => void;
+  } | null = null;
   let choice: (ModelChoice & { codex: string | null; probe: boolean }) | null =
     null;
   let ids = 0;
@@ -150,11 +154,18 @@ export function createCoordinator(options: {
       probe: codex !== readState().verifiedModel,
     };
   }
+  function settleReset(error?: Error) {
+    const pending = pendingReset;
+    pendingReset = null;
+    if (error) pending?.reject(error);
+    else pending?.resolve();
+  }
   function unavailable(why: string) {
     status = 'unavailable';
     reason = why;
     failedAt = now().getTime();
     if (current) finishTurn(current.id, { stopped: true });
+    settleReset(new CoordinatorError('hermes_unavailable', why));
   }
   function launch(next: NonNullable<typeof choice>) {
     choice = next;
@@ -259,8 +270,7 @@ export function createCoordinator(options: {
     messages = fromHistory(message.history);
     status = 'ready';
     reason = null;
-    pendingReset?.();
-    pendingReset = null;
+    settleReset();
   }
   function fromHistory(history: HistoryItem[]) {
     const at = now().toISOString();
@@ -452,14 +462,32 @@ export function createCoordinator(options: {
           'hermes_unavailable',
           reason ?? 'Hermes is starting. Try again in a moment.',
         );
-      const ready = new Promise<void>((resolve) => (pendingReset = resolve));
+      // Starting again until Hermes is ready: messages and another reset are
+      // refused, so nothing is lost when the new conversation replaces them.
+      status = 'starting';
+      reason = null;
+      const ready = new Promise<void>(
+        (resolve, reject) => (pendingReset = { resolve, reject }),
+      );
+      const mine = generation;
       host.send({ type: 'new' });
+      clearTimeout(startTimer);
+      startTimer = setTimeout(() => {
+        if (mine !== generation || status !== 'starting') return;
+        retire(host);
+        unavailable(
+          'Hermes did not start the new conversation in time. It will try again shortly.',
+        );
+      }, startTimeoutMs);
       await ready;
     },
     close() {
       clearTimeout(startTimer);
       if (current) clearTimeout(current.timer);
       retire(host);
+      settleReset(
+        new CoordinatorError('hermes_unavailable', 'The bridge is stopping.'),
+      );
     },
   };
 }

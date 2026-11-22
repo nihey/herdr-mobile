@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createBridge } from './server.js';
 import { HerdrError } from './socket.js';
@@ -69,7 +70,8 @@ function sessionSetup({
   processInfoFails = false,
   manifestsFail = false,
   agentProcess = true,
-  totalMs = 9000,
+  totalMs = 38000,
+  hang = [],
   homeWorkspace = false,
   homeDir = '/home/tester',
   phoneCwd = '/work/elsewhere',
@@ -84,6 +86,8 @@ function sessionSetup({
   /** Whether the launched CLI keeps running in the pane's foreground. */
   agentProcess?: boolean;
   totalMs?: number;
+  /** Methods Herdr never answers: they fail when the bridge stops waiting. */
+  hang?: string[];
   /** Whether a `phone` workspace (whose shell has left the home folder) exists. */
   homeWorkspace?: boolean;
   homeDir?: string;
@@ -110,6 +114,11 @@ function sessionSetup({
       totalMs,
     },
     request: async (method, params = {}, timeoutMs) => {
+      if (hang.includes(method)) {
+        calls.push({ method, params });
+        await delay(timeoutMs ?? 8000);
+        throw new HerdrError('timeout', 'Herdr did not respond in time.');
+      }
       if (method === 'pane.process_info') {
         calls.push({ method, params });
         if (processInfoFails)
@@ -565,7 +574,7 @@ describe('authenticated GraphQL bridge', () => {
       ready: true,
     });
     expect(calls).toEqual([
-      { method: 'session.snapshot', params: {} },
+      { method: 'session.snapshot', params: {}, timeoutMs: 8000 },
       {
         method: 'tab.create',
         params: {
@@ -574,6 +583,7 @@ describe('authenticated GraphQL bridge', () => {
           focus: false,
           cwd: '/work/api',
         },
+        timeoutMs: 8000,
       },
       { method: 'pane.process_info', params: { pane_id: 'w1:p9' } },
       {
@@ -586,7 +596,7 @@ describe('authenticated GraphQL bridge', () => {
         },
         timeoutMs: 30000,
       },
-      { method: 'agent.get', params: { target: 'w1:p9' } },
+      { method: 'agent.get', params: { target: 'w1:p9' }, timeoutMs: 8000 },
     ]);
   });
   it('reports a launched CLI that exits back to the shell', async () => {
@@ -642,6 +652,58 @@ describe('authenticated GraphQL bridge', () => {
     );
     expect(body.errors).toBeUndefined();
     expect(body.data.startSession).toEqual({ paneId: 'w1:p9', ready: false });
+  });
+  it('gives up on an agent start Herdr never answers within the time limit', async () => {
+    const { query } = sessionSetup({ hang: ['agent.start'], totalMs: 300 });
+    const begun = Date.now();
+    const { body } = await query(
+      'mutation { startSession(workspaceId:"w1", kind:"claude", name:"claude-2") { paneId } }',
+    );
+    expect(Date.now() - begun).toBeLessThan(2000);
+    expect(body.errors[0].extensions).toMatchObject({
+      code: 'timeout',
+      paneId: 'w1:p9',
+    });
+    expect(body.errors[0].message).toContain('may not have started');
+  });
+  it('stops waiting for readiness at the time limit when Herdr stops answering', async () => {
+    const { query } = sessionSetup({ hang: ['agent.get'], totalMs: 300 });
+    const begun = Date.now();
+    const { body } = await query(
+      'mutation { startSession(workspaceId:"w1", kind:"claude", name:"claude-2") { paneId ready } }',
+    );
+    expect(Date.now() - begun).toBeLessThan(2000);
+    expect(body.errors).toBeUndefined();
+    expect(body.data.startSession).toEqual({ paneId: 'w1:p9', ready: false });
+  });
+  it('never starts the agent once the time limit is used up', async () => {
+    const { query, calls } = sessionSetup({
+      shellBusyPolls: Number.MAX_SAFE_INTEGER,
+      totalMs: 100,
+    });
+    const { body } = await query(
+      'mutation { startSession(workspaceId:"w1", kind:"claude", name:"claude-2") { paneId } }',
+    );
+    expect(calls.map((c) => c.method)).not.toContain('agent.start');
+    expect(body.errors[0].extensions).toMatchObject({
+      code: 'start_timeout',
+      paneId: 'w1:p9',
+      tabId: 'w1:t9',
+    });
+    expect(body.errors[0].message).toContain('did not start');
+  });
+  it('opens a terminal within the time limit when Herdr stops answering process checks', async () => {
+    const { query } = sessionSetup({
+      hang: ['pane.process_info'],
+      totalMs: 300,
+    });
+    const begun = Date.now();
+    const { body } = await query(
+      'mutation { startTerminal(workspaceId:"w1") { paneId ready } }',
+    );
+    expect(Date.now() - begun).toBeLessThan(2000);
+    expect(body.errors).toBeUndefined();
+    expect(body.data.startTerminal).toEqual({ paneId: 'w1:p9', ready: false });
   });
   it('reports an agent that stops at a question after starting', async () => {
     const { query } = sessionSetup({ settled: 'blocked' });
@@ -1287,5 +1349,67 @@ describe('starting Herdr', () => {
     const app = createBridge({ token, request: async () => ({}) });
     const body = await (await ask(app)).json();
     expect(body.errors[0].extensions.code).toBe('herdr_start_unsupported');
+  });
+});
+
+describe('unexpected errors', () => {
+  it('logs where an unexpected error happened, never its message', async () => {
+    const lines: string[] = [];
+    const app = createBridge({
+      token,
+      log: (line) => lines.push(line),
+      request: async (method) => {
+        if (method === 'pane.get') throw new HerdrError('pane_not_found', 'x');
+        if (method === 'agent.read')
+          return {
+            read: {
+              get text(): string {
+                throw new Error('secret terminal text');
+              },
+            },
+          };
+        return {};
+      },
+    });
+    const response = await app(
+      new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          query:
+            '{ output(target: "w1:p1", source: RECENT, lines: 10) { text } }',
+        }),
+      }),
+    );
+    const body = await response.json();
+    expect(body.errors[0].message).toBe('Unexpected error.');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('output');
+    expect(lines[0]).toContain('Error');
+    expect(lines.join('\n')).not.toContain('secret terminal text');
+  });
+  it('logs nothing for errors the app is meant to see', async () => {
+    const lines: string[] = [];
+    const app = createBridge({
+      token,
+      log: (line) => lines.push(line),
+      request: async () => {
+        throw new HerdrError('agent_not_found', 'No such agent.');
+      },
+    });
+    await app(
+      new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ query: '{ session { version } }' }),
+      }),
+    );
+    expect(lines).toEqual([]);
   });
 });

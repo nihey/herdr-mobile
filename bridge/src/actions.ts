@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { GraphQLError } from 'graphql';
 import { resolveFolder } from './folders.js';
-import { HerdrError } from './socket.js';
+import { DEFAULT_TIMEOUT_MS, HerdrError } from './socket.js';
 
 /**
  * Herdr actions shared by the GraphQL resolvers and the Hermes coordinator's
@@ -63,9 +63,9 @@ export function projectCwd(snapshot: Snapshot, workspaceId: unknown) {
 }
 
 /**
- * startSession timing. The whole mutation stays under the app's 45-second
- * request timeout: a shell wait, agent.start, then a readiness wait for
- * whatever remains of `totalMs`.
+ * startSession/startTerminal timing. The whole mutation stays under the app's
+ * 45-second request timeout: every Herdr call (snapshot, new tab, shell wait,
+ * agent.start, readiness wait) gets at most what remains of `totalMs`.
  */
 export type StartTiming = {
   pollMs: number;
@@ -103,6 +103,21 @@ type Placement = {
   cwd: string | null;
   opened?: { paneId: string; tabId: string };
 };
+/** A deadline shared by every Herdr call that one request makes. */
+type Budget = {
+  deadline: number;
+  left: () => number;
+  /** A call's own timeout, cut to what is left of the budget. */
+  within: (ms?: number) => number;
+};
+function until(deadline: number): Budget {
+  return {
+    deadline,
+    left: () => deadline - Date.now(),
+    within: (ms = DEFAULT_TIMEOUT_MS) =>
+      Math.max(1, Math.min(ms, deadline - Date.now())),
+  };
+}
 
 export function createActions(
   request: RequestHerdr,
@@ -127,9 +142,13 @@ export function createActions(
     }
   }
   /** Whether the pane's shell is alone in the foreground; null if unknown. */
-  async function shellAlone(paneId: string) {
+  async function shellAlone(paneId: string, timeoutMs: number) {
     try {
-      const result = await request('pane.process_info', { pane_id: paneId });
+      const result = await request(
+        'pane.process_info',
+        { pane_id: paneId },
+        timeoutMs,
+      );
       const info = result.process_info as RecordValue | undefined;
       const foreground = info?.foreground_processes;
       // Platforms without process details cannot be checked.
@@ -161,11 +180,13 @@ export function createActions(
    * True once settled at the prompt, false on timeout, null when the platform
    * cannot report the pane's processes.
    */
-  async function waitForShell(paneId: string) {
-    const deadline = Date.now() + timing.shellTimeoutMs;
+  async function waitForShell(paneId: string, total: Budget) {
+    const shell = until(
+      Math.min(Date.now() + timing.shellTimeoutMs, total.deadline),
+    );
     let idleSince: number | null = null;
-    while (Date.now() < deadline) {
-      const alone = await shellAlone(paneId);
+    while (shell.left() > 0) {
+      const alone = await shellAlone(paneId, shell.within());
       if (alone === null) return null;
       if (!alone) idleSince = null;
       else {
@@ -180,12 +201,13 @@ export function createActions(
   async function createWorkspace(
     params: RecordValue,
     cwd: string,
+    total: Budget,
   ): Promise<Placement> {
-    const created = await call('workspace.create', {
-      ...params,
-      cwd,
-      focus: false,
-    });
+    const created = await call(
+      'workspace.create',
+      { ...params, cwd, focus: false },
+      total.within(),
+    );
     const createdId = nonEmpty(
       (created.workspace as RecordValue | undefined)?.workspace_id,
     );
@@ -207,7 +229,8 @@ export function createActions(
   async function placement(
     snapshot: Snapshot,
     workspaceId: string | null,
-    folder: { path: string; home: boolean } | null = null,
+    folder: { path: string; home: boolean } | null,
+    total: Budget,
   ): Promise<Placement> {
     if (workspaceId !== null) {
       if (!snapshot.workspaces?.some((w) => w.workspace_id === workspaceId))
@@ -227,14 +250,14 @@ export function createActions(
       const openId = nonEmpty(open?.workspace_id);
       if (openId) return { workspaceId: openId, cwd: folder.path };
       // No label: Herdr names it after the folder, as on the computer.
-      return createWorkspace({}, folder.path);
+      return createWorkspace({}, folder.path, total);
     }
     const home = snapshot.workspaces?.find(
       (w) => w.label === HOME_WORKSPACE_LABEL,
     );
     const homeId = nonEmpty(home?.workspace_id);
     if (homeId) return { workspaceId: homeId, cwd: homeDir };
-    return createWorkspace({ label: HOME_WORKSPACE_LABEL }, homeDir);
+    return createWorkspace({ label: HOME_WORKSPACE_LABEL }, homeDir, total);
   }
   /**
    * A chosen folder, checked before Herdr is contacted: it must exist, and a
@@ -250,14 +273,18 @@ export function createActions(
     return resolveFolder(folder, homeDir);
   }
   /** Open a new unfocused tab (every existing pane stays untouched). */
-  async function openTab(place: Placement, label: string) {
+  async function openTab(place: Placement, label: string, total: Budget) {
     if (place.opened) return place.opened;
-    const created = await call('tab.create', {
-      workspace_id: place.workspaceId,
-      label,
-      focus: false,
-      ...(place.cwd ? { cwd: place.cwd } : {}),
-    });
+    const created = await call(
+      'tab.create',
+      {
+        workspace_id: place.workspaceId,
+        label,
+        focus: false,
+        ...(place.cwd ? { cwd: place.cwd } : {}),
+      },
+      total.within(),
+    );
     const paneId = nonEmpty((created.root_pane as RecordValue)?.pane_id);
     const tabId = nonEmpty((created.tab as RecordValue)?.tab_id);
     if (!paneId || !tabId) throw missingTab();
@@ -269,12 +296,16 @@ export function createActions(
    * its startup timeout. Poll (read-only) for readiness, a question, or the
    * shell being alone again, which means the agent process is gone.
    */
-  async function waitForAgent(paneId: string, deadline: number) {
+  async function waitForAgent(paneId: string, total: Budget) {
     const launchedAt = Date.now();
     let aloneSince: number | null = null;
-    while (Date.now() < deadline) {
+    while (total.left() > 0) {
       try {
-        const result = await request('agent.get', { target: paneId });
+        const result = await request(
+          'agent.get',
+          { target: paneId },
+          total.within(),
+        );
         const status = (result.agent as RecordValue | undefined)?.agent_status;
         if (status === 'blocked') return 'blocked';
         if (status === 'idle' || status === 'done') return 'ready';
@@ -282,7 +313,7 @@ export function createActions(
         if (error instanceof HerdrError && error.code === 'agent_not_found')
           return 'gone';
       }
-      const alone = await shellAlone(paneId);
+      const alone = await shellAlone(paneId, total.within());
       if (!alone) aloneSince = null;
       else {
         aloneSince ??= Date.now();
@@ -296,8 +327,9 @@ export function createActions(
     }
     return 'starting';
   }
-  async function snapshot() {
-    return (await call('session.snapshot')).snapshot as Snapshot;
+  async function snapshot(timeoutMs?: number) {
+    return (await call('session.snapshot', undefined, timeoutMs))
+      .snapshot as Snapshot;
   }
   /**
    * Rows as the computer shows them (wrapped at the pane's width); the app
@@ -358,9 +390,9 @@ export function createActions(
     agentName(args.name);
     agentKind(args.kind);
     // Checking the folder counts toward the time limit.
-    const startedAt = Date.now();
+    const total = until(Date.now() + timing.totalMs);
     const folder = await chosenFolder(workspaceId, args.folder);
-    const current = await snapshot();
+    const current = await snapshot(total.within());
     if (
       workspaceId !== null &&
       !current.workspaces?.some((w) => w.workspace_id === workspaceId)
@@ -374,9 +406,9 @@ export function createActions(
       );
     // A new tab leaves every existing pane alone and does not move the
     // desktop view. Never retried: a failure here may still have opened it.
-    const place = await placement(current, workspaceId, folder);
-    const { paneId, tabId } = await openTab(place, args.name);
-    await waitForShell(paneId);
+    const place = await placement(current, workspaceId, folder, total);
+    const { paneId, tabId } = await openTab(place, args.name, total);
+    await waitForShell(paneId, total);
     const failed = (error: unknown) => {
       const known = error instanceof HerdrError;
       const detail = known
@@ -393,6 +425,14 @@ export function createActions(
         extensions: { code, paneId, tabId },
       });
     };
+    // Nothing has been asked of the pane yet, so this failure is certain.
+    if (total.left() <= 0)
+      throw failed(
+        new HerdrError(
+          'start_timeout',
+          'Herdr answered too slowly, so the bridge did not start it.',
+        ),
+      );
     try {
       await request(
         'agent.start',
@@ -402,12 +442,12 @@ export function createActions(
           kind: args.kind,
           timeout_ms: 25000,
         },
-        30000,
+        total.within(30000),
       );
     } catch (error) {
       throw failed(error);
     }
-    const state = await waitForAgent(paneId, startedAt + timing.totalMs);
+    const state = await waitForAgent(paneId, total);
     if (state === 'blocked')
       throw failed(
         new HerdrError(
@@ -437,11 +477,13 @@ export function createActions(
     folderInput: string | null = null,
   ): Promise<StartedTerminal> {
     if (workspaceId !== null) target(workspaceId);
+    const total = until(Date.now() + timing.totalMs);
     const folder = await chosenFolder(workspaceId, folderInput);
-    const place = await placement(await snapshot(), workspaceId, folder);
-    const { paneId, tabId } = await openTab(place, 'terminal');
+    const current = await snapshot(total.within());
+    const place = await placement(current, workspaceId, folder, total);
+    const { paneId, tabId } = await openTab(place, 'terminal', total);
     // Read-only: the app types the first command itself, only when ready.
-    const ready = (await waitForShell(paneId)) === true;
+    const ready = (await waitForShell(paneId, total)) === true;
     return { paneId, tabId, workspaceId: place.workspaceId, ready };
   }
   return {

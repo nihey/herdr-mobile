@@ -443,3 +443,68 @@ describe('Hermes coordinator', () => {
     ]);
   });
 });
+
+describe('starting a new Hermes conversation', () => {
+  /** How a reset ended, or 'pending' if it has not after a short wait. */
+  const outcome = (reset: Promise<void>, waitMs = 50) =>
+    Promise.race([
+      reset.then(
+        () => 'resolved',
+        (error: CoordinatorError) => error.code,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), waitMs)),
+    ]);
+
+  it('starts the new conversation when Hermes is ready again', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(host().last('new')).toEqual({ type: 'new' });
+    host().ready({ sessionId: 's2' });
+    expect(await outcome(reset)).toBe('resolved');
+    expect(coordinator.conversation().status).toBe('ready');
+  });
+
+  it('fails when Hermes stops before the new conversation is ready', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    host().exit(1);
+    expect(await outcome(reset)).toBe('hermes_unavailable');
+  });
+
+  it('gives up when the new conversation never becomes ready', async () => {
+    const { coordinator, host } = setup({ extra: { startTimeoutMs: 20 } });
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(await outcome(reset, 500)).toBe('hermes_unavailable');
+    expect(host().stopped).toBe(true);
+    expect(coordinator.conversation().status).toBe('unavailable');
+  });
+
+  it('ends a pending new conversation when the bridge closes', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    coordinator.close();
+    expect(await outcome(reset)).toBe('hermes_unavailable');
+  });
+
+  it('refuses messages and a second reset while the new conversation starts', async () => {
+    const { coordinator, host } = setup();
+    coordinator.conversation();
+    host().ready();
+    const reset = coordinator.reset();
+    expect(() => coordinator.send('hello')).toThrow(
+      expect.objectContaining({ code: 'hermes_unavailable' }),
+    );
+    expect(await outcome(coordinator.reset())).toBe('hermes_unavailable');
+    expect(host().sent.filter((m) => m.type === 'turn')).toEqual([]);
+    host().ready({ sessionId: 's2' });
+    expect(await outcome(reset)).toBe('resolved');
+  });
+});
