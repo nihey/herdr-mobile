@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyBridge } from './graphql';
-import { pairMachine } from './pairing';
+import {
+  NOT_A_CODE,
+  pairMachine,
+  parsePairingCode,
+  scanCancelled,
+} from './pairing';
 
 const connection = { url: 'http://100.64.0.1:8787', token: 't'.repeat(48) };
 /** A bridge address that never answers (a mistyped tailnet IP). */
@@ -124,5 +129,71 @@ describe('pairing a machine', () => {
       ),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(add).not.toHaveBeenCalled();
+  });
+});
+
+describe('reading a scanned pairing code', () => {
+  const token = 't'.repeat(64);
+  const code = (overrides: object) =>
+    JSON.stringify({
+      herdRemote: 1,
+      url: 'http://100.64.0.1:8787',
+      token,
+      name: 'workstation',
+      ...overrides,
+    });
+
+  it('reads a pairing code', () => {
+    expect(parsePairingCode(code({}))).toEqual({
+      url: 'http://100.64.0.1:8787',
+      token,
+      name: 'workstation',
+    });
+  });
+
+  it('keeps only the bridge origin', () => {
+    expect(
+      parsePairingCode(code({ url: 'http://100.64.0.1:8787/graphql' })).url,
+    ).toBe('http://100.64.0.1:8787');
+  });
+
+  it('a code without a usable name leaves it to the user', () => {
+    expect(parsePairingCode(code({ name: undefined })).name).toBeNull();
+    expect(parsePairingCode(code({ name: 5 })).name).toBeNull();
+    expect(parsePairingCode(code({ name: 'n'.repeat(80) })).name).toHaveLength(
+      64,
+    );
+  });
+
+  it('rejects anything that is not a Herd Remote code', () => {
+    for (const text of [
+      'http://example.com',
+      '{',
+      code({ herdRemote: 2 }),
+      code({ token: undefined }),
+      code({ token: 't'.repeat(31) }),
+      code({ url: 'http://u:p@100.64.0.1:8787' }),
+      code({ url: 'ftp://100.64.0.1' }),
+      code({ name: 'x'.repeat(3000) }),
+    ]) {
+      let message = '';
+      try {
+        parsePairingCode(text);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(NOT_A_CODE);
+      expect(message).not.toContain(token);
+    }
+  });
+
+  it('tells a closed scanner from a failed one', () => {
+    expect(scanCancelled({ code: 'ERR_BARCODE_SCANNING_CANCELLED' })).toBe(
+      true,
+    );
+    expect(scanCancelled(new Error('Barcode scanning was cancelled'))).toBe(
+      true,
+    );
+    expect(scanCancelled(new Error('Barcode scanning failed'))).toBe(false);
   });
 });

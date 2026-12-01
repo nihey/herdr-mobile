@@ -1,12 +1,12 @@
 # Herd Remote privacy policy
 
-Effective November 9, 2026.
+Effective December 1, 2026.
 
 Herd Remote is an unofficial Android companion for [Herdr](https://github.com/herdrdev/herdr). It is not affiliated with the Herdr project. Its source is published at <https://github.com/nihey/herdr-mobile>.
 
 ## Summary
 
-The developer runs no server and receives no data from the app. If you use the optional Hermes chat, your computer sends your Hermes messages and the agent output it reads to Hermes's AI model provider. The app has no accounts, ads, analytics or crash reporting. It talks only to the bridges that you pair: small programs that you run on your own computers.
+The developer runs no server and receives no data from the app. If you use the optional Hermes chat, your computer sends your Hermes messages and the agent output it reads to Hermes's AI model provider. If you scan a pairing code, Google's code scanner sends Google diagnostic and usage data (see below). The app has no accounts, ads or crash reporting, and no analytics of its own. Otherwise it talks only to your own devices: the bridges that you pair (small programs that you run on your own computers) and, when you tap discover, port 8787 of the devices on your tailnet.
 
 ## Data stored on your phone
 
@@ -17,7 +17,9 @@ Removing a machine in the app deletes its saved entry. Uninstalling the app, or 
 
 ## Data sent over the network
 
-The app sends requests only to the bridge addresses that you enter or pick. The recommended setup is your private Tailscale network. These requests carry the pairing token, the prompts, keys and text that you send, the sessions and terminals that you start (project, home or other folder, agent kind and name), the commands that you run in terminals, and the agent status and terminal output that your computer returns. When you open device discovery, they also return the names and private addresses of the devices on your tailnet. When you browse folders for a new session, they return the names of the folders on your computer that you open, never files or their contents; the app keeps them only while the folder list is open. This data moves between your phone and your own computer. It is not sent to the developer or to any other party, except what you choose to send to Hermes's model provider (see Hermes).
+The app sends requests only to the bridge addresses that you enter or pick. The recommended setup is your private Tailscale network. These requests carry the pairing token, the prompts, keys and text that you send, the sessions and terminals that you start (project, home or other folder, agent kind and name), the commands that you run in terminals, and the agent status and terminal output that your computer returns. When you open device discovery, they also return the names and private addresses of the devices on your tailnet. When you tap discover, the app also sends one request without your pairing token to port 8787 of each online device on your tailnet (at most 64) to see which ones run the bridge; the results are kept only while the screen is open. When you browse folders for a new session, they return the names of the folders on your computer that you open, never files or their contents; the app keeps them only while the folder list is open. This data moves between your phone and your own computer. It is not sent to the developer or to any other party, except what you choose to send to Hermes's model provider (see Hermes).
+
+**Scanning a pairing code.** When you tap **scan code**, Android opens Google's code scanner, which is part of Google Play services. The app has no camera permission and never sees the camera image: the scanner hands the app only the text of the code (the bridge address, its pairing token and the computer's name), which the app puts into the pairing fields and saves like a typed pairing. Google states that all image processing happens on the device and that Google does not store the results or image data. The first time it is used, Google Play services may need to download the scanner. Google's ML Kit, which provides the scanner, sends Google diagnostic and usage data when it is used: the device's manufacturer, model and OS version, the app's package name and version, a per-installation identifier that is not meant to identify you or your device, and performance metrics, settings and error codes. Google states that it uses this data for diagnostics and usage analytics, encrypts it in transit and does not transfer it to third parties ([ML Kit's Android data disclosure](https://developers.google.com/ml-kit/android-data-disclosure)).
 
 ## Home screen widget
 
@@ -35,6 +37,7 @@ The app records audio only while dictation is on. Dictation starts when you tap 
 
 - **Internet:** connects to your bridges.
 - **Microphone:** on-device dictation, only while you are dictating.
+- **No camera:** scanning a pairing code uses Google's code scanner (see above), so the app does not ask for the camera.
 - **Background work** (keep awake, network state, run at startup): lets Android run the home screen widget's updates. They are not shown as permission prompts.
 
 ## Children

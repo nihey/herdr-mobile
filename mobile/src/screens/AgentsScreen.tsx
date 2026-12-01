@@ -42,6 +42,8 @@ import {
 } from '@/components/ui';
 import { StartAgentModal } from './StartAgentModal';
 import { NewSessionSheet } from './NewSessionSheet';
+import { openStarted } from '@/lib/start';
+import { SwitchMachineSheet } from './MachinePicker';
 import { HermesRow } from './HermesRow';
 import { HerdrDown, useHerdrStart } from './HerdrDown';
 import { pinAgentWidget } from '@/widget/update';
@@ -49,7 +51,7 @@ import { pinAgentWidget } from '@/widget/update';
 type StatusFilter = 'working' | 'blocked' | null;
 
 export function AgentsScreen() {
-  const { connection, activeMachine, forget, busy } = useSession();
+  const { connection, activeMachine, activate, forget, busy } = useSession();
   const { data, error, loading, refreshing, refresh, pull } = useSnapshot();
   const herdr = useHerdrStart(error, refresh);
   const insets = useSafeAreaInsets();
@@ -58,6 +60,7 @@ export function AgentsScreen() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(null);
   const [newSession, setNewSession] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [help, setHelp] = useState(false);
   const [forgetError, setForgetError] = useState('');
   // Forgetting asks first, as removing a machine does.
@@ -121,8 +124,8 @@ export function AgentsScreen() {
           <View style={{ flex: 1, gap: 2 }}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Manage machines"
-              onPress={() => router.push('/machines')}
+              accessibilityLabel="Switch machine"
+              onPress={() => setSwitching(true)}
               style={[s.row, { gap: 6, minHeight: 28 }]}
             >
               <Text
@@ -459,38 +462,53 @@ export function AgentsScreen() {
           </>
         )}
       </ScrollView>
-      {/* Home terminals work even with no project open. */}
-      {!!data && (
-        <View
-          pointerEvents="box-none"
-          style={{
-            position: 'absolute',
-            right: 16,
-            // Absolute children ignore the safe-area padding; clear the nav bar.
-            bottom: insets.bottom + 16,
-          }}
-        >
-          <Button
-            title="new"
-            accessibilityLabel="Start a new session or terminal"
-            icon={<Plus size={17} color={c.ink} />}
-            onPress={() => setNewSession(true)}
-            style={{ minHeight: 48, paddingHorizontal: 18, elevation: 4 }}
-          />
-        </View>
-      )}
-      {newSession && data && (
+      {/* Home terminals work even with no project open, and another machine
+          even when this one cannot be read. */}
+      <View
+        pointerEvents="box-none"
+        style={{
+          position: 'absolute',
+          right: 16,
+          // Absolute children ignore the safe-area padding; clear the nav bar.
+          bottom: insets.bottom + 16,
+        }}
+      >
+        <Button
+          title="new"
+          accessibilityLabel="Start a new session or terminal"
+          icon={<Plus size={17} color={c.ink} />}
+          onPress={() => setNewSession(true)}
+          style={{ minHeight: 48, paddingHorizontal: 18, elevation: 4 }}
+        />
+      </View>
+      {newSession && (
         <NewSessionSheet
-          agents={data.agents}
+          agents={data?.agents ?? []}
           initialWorkspaceId={workspace}
+          startOnMachines={!!error}
           onClose={() => setNewSession(false)}
-          onOpen={(paneId, raw) => {
-            setNewSession(false);
-            refresh();
-            openTerminal(paneId, raw);
-          }}
+          onOpen={(paneId, raw, machineId) =>
+            openStarted(
+              { machineId, activeId: activeMachine?.id ?? null, paneId, raw },
+              {
+                activate,
+                navigate: (route) => {
+                  // After a switch this screen has unmounted: only navigate.
+                  if (route.params.machineId === activeMachine?.id) {
+                    setNewSession(false);
+                    refresh();
+                  }
+                  router.push(route);
+                },
+              },
+            )
+          }
         />
       )}
+      <SwitchMachineSheet
+        visible={switching}
+        onClose={() => setSwitching(false)}
+      />
       {startPane && (
         <StartAgentModal
           pane={startPane}

@@ -8,7 +8,9 @@ export function validAgentName(name: string) {
   return AGENT_NAME.test(name);
 }
 
-function byUse(agents: Agent[]) {
+/** Enough of an agent to rank kinds: another machine's agents are read lightly. */
+type KindUse = Pick<Agent, 'workspaceId' | 'kind'>;
+function byUse(agents: KindUse[]) {
   const counts = new Map<string, number>();
   for (const { kind } of agents)
     if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -23,7 +25,7 @@ function byUse(agents: Agent[]) {
  * elsewhere in the session. `more` lists the remaining kinds Herdr supports.
  */
 export function kindChoices(
-  agents: Agent[],
+  agents: KindUse[],
   workspaceId: string,
   supported: string[],
 ) {

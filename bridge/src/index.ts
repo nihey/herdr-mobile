@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { createActions, defaultStartTiming } from './actions.js';
 import { loadConfig } from './config.js';
 import { createHttpServer } from './http.js';
+import { pairingText } from './pairing.js';
 import { createBridge } from './server.js';
 import { HerdrClient } from './socket.js';
 import { createDiscovery } from './discovery.js';
@@ -18,7 +19,10 @@ import { createTools } from './hermes/tools.js';
 const config = loadConfig();
 if (process.argv.includes('--pairing')) {
   console.log(
-    `Bridge URL: http://${config.host}:${config.port}\nPairing token: ${config.token}`,
+    pairingText(config, {
+      tty: process.stdout.isTTY === true,
+      hostname: hostname(),
+    }),
   );
 } else {
   const client = new HerdrClient(config.socketPath);

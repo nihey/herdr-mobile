@@ -1,5 +1,38 @@
 # Verification — October 15, 2026
 
+## Choosing the machine — December 1, 2026
+
+- Why: the user runs Herdr and the bridge on several computers and asked to make it simpler to find their machines and to choose which machine a new session opens on. Design: docs/superpowers/specs/2026-11-30-choose-machine-design.md.
+- Automated: 370 tests, each new one watched failing first. They cover:
+  - the pairing QR: payload, IPv6 brackets, the square half-block drawing, no QR when piped or for wildcard/loopback hosts
+  - `parsePairingCode`: foreign, invalid and oversized codes refused without echoing the token
+  - the scanner's cancel detection
+  - machine statuses (input/working/idle/no agents, offline, token rejected, herdr not running/not answering)
+  - start messages naming the machine, and the open-after-switch order (`openStarted`: switch then open; no open when the switch fails)
+  - the discovery check: only the bridge's exact 401 counts; GET, no token, no body, no redirect; 3 s limit with abort; online peers only, 64 at most, 8 at a time; saved-machine matching by address or DNS name
+- Lint, Prettier, both typechecks: pass. `expo-doctor`: one failing check, 7 patch releases of packages this branch does not touch; expo-camera matches.
+- A QR printed by `npm run pairing` in a pseudo-terminal (fake token) decoded with OpenCV back to the exact JSON. Piped, the command prints only the two text lines.
+- Release APK (`aapt2 dump permissions`): no CAMERA, RECORD_AUDIO present, and expo-camera's `com.google.mlkit.vision.DEPENDENCIES` = `barcode_ui` meta-data in the manifest. Sizes:
+  - 55.7 MB (arm64-v8a only)
+  - 84.5 MB (arm64-v8a + x86_64), against 69 MB for the same 0.9.0 build
+- **Emulator.** The read-only `herdr-mobile-test` emulator (headless) ran two disposable Herdr sessions, each behind a test bridge on `127.0.0.1` (ports 8787/8788, generated tokens, Hermes off).
+  - Pairing two machines by typing.
+  - **Quick switcher:** live statuses (`no agents`; `offline` after stopping one bridge; `herdr not running` after stopping its Herdr). One tap switched.
+  - **new → change → laptop → home folder → terminal**, with a first command:
+    - The tab opened only in laptop's session; the other session had no panes.
+    - The command ran.
+    - The app switched to laptop and opened the terminal, and Back showed laptop's home.
+  - Choosing another machine and closing the sheet left the active machine unchanged.
+  - With the active machine unreachable, **new** still showed and a terminal started on the other machine, which became active.
+  - **Two issues found and fixed:**
+    - The sheet opened on the project list rather than the machine list after a failed read: home keeps the last snapshot, so the condition is now the read error alone. Rechecked: it opens on **choose a machine**.
+    - The browse row said "any folder on your computer"; it now names the machine.
+  - **Discovery** through the host's real tailnet listed this computer's live bridge and one other computer under **bridge found**, and 7 devices under the collapsed **other devices**.
+- **The scanner is not verified end to end.** On the emulator, Play services could not download the scanner module (`No successful module downloads for [mlkit.barcode.ui]`), so **scan code** showed "Could not open the code scanner. Google Play services may still be getting it ready…".
+  - The message no longer says the phone can't scan, because a module that is still downloading fails the same way. (A local plugin requesting the module at install was added, then removed after review: expo-camera's own manifest already declares it.)
+  - A real scan on a phone remains to be done.
+- Not checked on a physical phone.
+
 ## Version 0.9.0: review fixes — November 22, 2026
 
 - Why: a project review found confirmed bugs; the user asked to fix them and ship. Released together with sessions in any folder (below).
