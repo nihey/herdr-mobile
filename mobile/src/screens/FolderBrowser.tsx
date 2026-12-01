@@ -13,8 +13,7 @@ import {
   Folder,
   FolderOpen,
 } from 'lucide-react-native';
-import { useSession } from '@/lib/session-context';
-import { FOLDERS } from '@/lib/graphql';
+import { FOLDERS, type createClient } from '@/lib/graphql';
 import { errorMessage } from '@/lib/errors';
 import {
   browsable,
@@ -83,11 +82,15 @@ export type ChosenFolder = { path: string; home: boolean; label: string };
  * fresh and kept only while the sheet is open.
  */
 export function FolderBrowser({
+  client,
+  machineName,
   onChoose,
 }: {
+  /** The client of the machine the sheet starts on. */
+  client: ReturnType<typeof createClient> | null;
+  machineName: string;
   onChoose: (folder: ChosenFolder) => void;
 }) {
-  const { client, activeMachine } = useSession();
   const [listing, setListing] = useState<FolderListing | null>(null);
   // The home folder's real path, from the first listing: only it shows as ~.
   const [home, setHome] = useState<string | null>(null);
@@ -144,9 +147,9 @@ export function FolderBrowser({
   return (
     <>
       <Text style={s.muted}>
-        Folders on {activeMachine?.name ?? 'your computer'}. Open one and use
-        it: the session gets its own Herdr workspace there, or a new tab if the
-        folder is already open as a project.
+        Folders on {machineName}. Open one and use it: the session gets its own
+        Herdr workspace there, or a new tab if the folder is already open as a
+        project.
       </Text>
       {!listing && busy && (
         <View style={{ height: 120 }}>

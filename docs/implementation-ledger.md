@@ -65,3 +65,14 @@
 
 - User asked which improvements the project could get, then to fix the confirmed bugs now and ship them. Fixed test-first (each new test failed on the old code): the shared start budget, the HTTP double-write crash, shutdown draining, the hanging new Hermes conversation, error logging, checkout-relative config paths, dictation errors on hidden screens, the 45 s uncancellable pairing check with raw network errors, and one-tap forget. Details and the independent review's follow-ups are in docs/review.md.
 - Released together with sessions in any folder (merged after 0.8.0) as 0.9.0 (code 10): merged, pushed, and the user's bridge service restarted on it (same token file). The signed APK (66 MB, arm64-v8a + x86_64) and Play bundle are in `artifacts/`. Not uploaded to Play yet: the screen was in use by another session, and the user chose to skip it for now; a draft internal testing release is open in Play Console. The APK was too large to send in chat (30 MB limit).
+
+## Choosing the machine (after 0.9.0)
+
+- **The request:** the user asked to make it simpler to find their machines and to choose which machine a new session opens on.
+- **Decided with the user:** the machine is picked inside **new** (nothing switches until the start); discovery checks port 8787 from the phone when tapped; QR pairing is included.
+- **What was built:**
+  - A quick **switch machine** list with live status from the home header, and a machine row in **new** that uses its own client for another machine.
+  - **bridge found / other devices** in discovery.
+  - `npm run pairing` prints a QR code, and the app scans it with Google's code scanner (no camera permission).
+- **Calls made, and the emulator results:** docs/superpowers/plans/2026-12-01-choose-machine.md and docs/verification.md.
+- **Not released:** no version bump, the bridge service was not rebuilt, and a real-phone QR scan is still to do.

@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -36,6 +37,12 @@ type Context = {
     signal?: AbortSignal,
   ) => Promise<void>;
   activate: (id: string) => Promise<void>;
+  /**
+   * A new client for a saved machine (null if it is not saved), for reading
+   * or starting on a machine that is not the active one. The caller stops it.
+   * Tokens never leave this context.
+   */
+  clientFor: (id: string, timeoutMs?: number) => Client | null;
   remove: (id: string) => Promise<void>;
   forget: () => Promise<void>;
   reload: () => Promise<void>;
@@ -58,6 +65,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const client = useMemo(
     () => (active ? createClient(active) : null),
     [active],
+  );
+  // Stable while the saved machines are, so hooks can depend on it.
+  const clientFor = useCallback(
+    (id: string, timeoutMs?: number) => {
+      const machine = state.machines.find((m) => m.id === id);
+      return machine ? createClient(machine, timeoutMs) : null;
+    },
+    [state.machines],
   );
   const currentClient = useRef(client);
   currentClient.current = client;
@@ -131,6 +146,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     connect: async (url, token, name, signal) =>
       change(() => pairMachine(store, { url, token, name }, signal)),
     activate: (id) => change(() => store.activate(id)),
+    clientFor,
     remove: (id) => change(() => store.remove(id)),
     forget: () =>
       change(() => (active ? store.remove(active.id) : store.load())),

@@ -1,8 +1,15 @@
 import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, ScrollView, Text, View } from 'react-native';
-import { ArrowRight, LockKeyhole } from 'lucide-react-native';
+import { ArrowRight, LockKeyhole, ScanQrCode } from 'lucide-react-native';
 import { useSession } from '@/lib/session-context';
 import { pairingError } from '@/lib/errors';
+import {
+  NOT_A_CODE,
+  parsePairingCode,
+  SCAN_UNAVAILABLE,
+  type PairingCode,
+} from '@/lib/pairing';
+import { canScan, scanCode } from '@/lib/scan';
 import { Button, c, Field, Notice, s, Screen } from '@/components/ui';
 
 export function ConnectScreen() {
@@ -12,13 +19,19 @@ export function ConnectScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const checking = useRef<AbortController | null>(null);
-  const submit = async () => {
+  const scanning = useRef(false);
+  // Values are passed in: after a scan, the fields' state has not landed yet.
+  const submit = async (input: {
+    url: string;
+    token: string;
+    name?: string;
+  }) => {
     const controller = new AbortController();
     checking.current = controller;
     setBusy(true);
     setError('');
     try {
-      await connect(url, token, undefined, controller.signal);
+      await connect(input.url, input.token, input.name, controller.signal);
     } catch (reason) {
       // Cancelled by the user: nothing to report.
       if (controller.signal.aborted) return;
@@ -26,6 +39,37 @@ export function ConnectScreen() {
     } finally {
       checking.current = null;
       setBusy(false);
+    }
+  };
+  const scan = async () => {
+    if (scanning.current) return;
+    scanning.current = true;
+    setError('');
+    try {
+      let text: string | null;
+      try {
+        text = await scanCode();
+      } catch {
+        setError(SCAN_UNAVAILABLE);
+        return;
+      }
+      if (text === null) return;
+      let code: PairingCode;
+      try {
+        code = parsePairingCode(text);
+      } catch {
+        setError(NOT_A_CODE);
+        return;
+      }
+      setUrl(code.url);
+      setToken(code.token);
+      await submit({
+        url: code.url,
+        token: code.token,
+        name: code.name ?? undefined,
+      });
+    } finally {
+      scanning.current = false;
     }
   };
   return (
@@ -45,6 +89,15 @@ export function ConnectScreen() {
             Your Herdr agents and terminals, from your phone. Connects to the
             bridge on your computer through your private tailnet.
           </Text>
+          {canScan() && !busy && (
+            <Button
+              title="scan code"
+              variant="secondary"
+              accessibilityLabel="Scan the pairing code from your computer"
+              icon={<ScanQrCode size={16} color={c.text} />}
+              onPress={() => void scan()}
+            />
+          )}
           <Field
             label="bridge address"
             accessibilityLabel="Bridge address"
@@ -85,7 +138,7 @@ export function ConnectScreen() {
           <Button
             title="connect"
             accessibilityLabel="Connect to Herdr"
-            onPress={() => void submit()}
+            onPress={() => void submit({ url, token })}
             busy={busy}
             disabled={!url.trim() || !token.trim()}
             icon={<ArrowRight size={17} color={c.ink} />}
@@ -105,8 +158,8 @@ export function ConnectScreen() {
             </Text>
             <Text style={s.muted}>
               Turn on Tailscale on your phone and computer. Run the Herd Remote
-              bridge on your computer, then enter its address and pairing token
-              above.
+              bridge on your computer, then scan the code that npm run pairing
+              -w bridge prints, or enter its address and pairing token above.
             </Text>
             <View style={s.row}>
               <LockKeyhole size={13} color={c.dim} />

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { CombinedGraphQLErrors, ServerError } from '@apollo/client/errors';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
+import { router } from 'expo-router';
 import {
   Check,
   ChevronRight,
   FolderOpen,
   FolderSearch,
   House,
+  Laptop,
   Pencil,
   TerminalSquare,
 } from 'lucide-react-native';
@@ -23,15 +25,21 @@ import {
   START_HOME_SESSION,
   START_SESSION,
   START_TERMINAL,
+  WIDGET_AGENTS,
 } from '@/lib/graphql';
 import { errorMessage } from '@/lib/errors';
+import {
+  loadError as describeLoadError,
+  startError,
+  switchFailed,
+} from '@/lib/start';
+import { useMachineStatuses } from '@/hooks/useMachineStatuses';
 import { handOff } from '@/lib/handoff';
 import { languageInfo } from '@/lib/dictation';
 import {
   FOLDER,
   folderName,
   HOME,
-  isOutdated,
   kindChoices,
   listedProjects,
   OUTDATED_BRIDGE,
@@ -64,6 +72,10 @@ import {
   SpeechModelSheet,
 } from '@/components/DictationControl';
 import { FolderBrowser, type ChosenFolder } from './FolderBrowser';
+import { MachinePicker, MachineStatusText } from './MachinePicker';
+
+/** What the sheet needs of an agent: names in use and kinds by project. */
+type SheetAgent = Pick<Agent, 'workspaceId' | 'kind' | 'name'>;
 
 /** The kind chip for a plain shell (no agent). */
 const TERMINAL = 'terminal';
@@ -80,31 +92,45 @@ function openedPane(reason: unknown) {
   return null;
 }
 
-function startError(reason: unknown, terminal: boolean) {
-  if (isOutdated(reason)) return OUTDATED_BRIDGE;
-  if (
-    CombinedGraphQLErrors.is(reason) ||
-    (ServerError.is(reason) && reason.statusCode === 401)
-  )
-    return errorMessage(reason);
-  return terminal
-    ? 'Delivery is uncertain. Refresh before trying again; the terminal may already be open on your computer.'
-    : 'Delivery is uncertain. Refresh your agents before trying again; the session may already be starting on your computer.';
-}
-
 export function NewSessionSheet({
-  agents,
+  agents: homeAgents,
   initialWorkspaceId,
+  startOnMachines,
   onClose,
   onOpen,
 }: {
-  agents: Agent[];
+  /** The active machine's agents, from the home screen's poll. */
+  agents: SheetAgent[];
   initialWorkspaceId: string | null;
+  /** Open on the machine list (the active machine could not be read). */
+  startOnMachines: boolean;
   onClose: () => void;
-  /** Open a terminal; `raw` when no agent runs in it. */
-  onOpen: (paneId: string, raw: boolean) => void;
+  /**
+   * Open a terminal on `machineId`, switching to it first if needed; `raw`
+   * when no agent runs in it. Rejects when the switch failed.
+   */
+  onOpen: (paneId: string, raw: boolean, machineId: string) => Promise<void>;
 }) {
-  const { client, activeMachine } = useSession();
+  const { client, activeMachine, machines, clientFor } = useSession();
+  // The machine the session starts on; the home screen stays on the active
+  // one until the start.
+  const [machineId, setMachineId] = useState(activeMachine?.id ?? '');
+  const [choosingMachine, setChoosingMachine] = useState(startOnMachines);
+  const { statuses, refresh: refreshStatuses } = useMachineStatuses();
+  const onActive = machineId === activeMachine?.id;
+  const machineName =
+    machines.find((m) => m.id === machineId)?.name ??
+    activeMachine?.name ??
+    'your computer';
+  // Another machine gets its own client, stopped when the choice changes.
+  const other = useMemo(
+    () => (onActive ? null : clientFor(machineId)),
+    [onActive, clientFor, machineId],
+  );
+  useEffect(() => () => other?.stop(), [other]);
+  const sheetClient = other ?? client;
+  const [otherAgents, setOtherAgents] = useState<SheetAgent[]>([]);
+  const agents = onActive ? homeAgents : otherAgents;
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [supported, setSupported] = useState<string[]>([]);
   const [homeFolder, setHomeFolder] = useState<string | null>(null);
@@ -132,37 +158,50 @@ export function NewSessionSheet({
   const submitting = useRef(false);
   const dictation = useDictation({ onText: setTask, onError: setError });
 
+  // Only the current machine's answers may fill the sheet.
+  const loading = useRef(sheetClient);
   const load = useCallback(() => {
-    if (!client) return;
-    client
+    const target = sheetClient;
+    loading.current = target;
+    if (!target) return;
+    const current = () => alive.current && loading.current === target;
+    target
       .query<{ agentKinds: string[]; session: { workspaces: Project[] } }>({
         query: NEW_SESSION_OPTIONS,
       })
       .then((result) => {
-        if (!alive.current) return;
+        if (!current()) return;
         if (!result.data) throw new Error('No projects returned.');
         setProjects(listedProjects(result.data.session.workspaces));
         setSupported(result.data.agentKinds);
         setLoadError('');
       })
       .catch((reason: unknown) => {
-        if (alive.current)
-          setLoadError(
-            isOutdated(reason) ? OUTDATED_BRIDGE : errorMessage(reason),
-          );
+        if (current()) setLoadError(describeLoadError(reason, machineName));
       });
     // Separate, so an older bridge still lists projects for agent sessions.
-    client
+    target
       .query<{ homeFolder: string | null }>({ query: HOME_FOLDER })
       .then((result) => {
-        if (!alive.current) return;
+        if (!current()) return;
         setHomeFolder(result.data?.homeFolder ?? null);
         setCanTerminal(true);
       })
       .catch((reason: unknown) => {
-        if (alive.current) setCanTerminal(terminalsSupported(reason));
+        if (current()) setCanTerminal(terminalsSupported(reason));
       });
-  }, [client]);
+    // Another machine's agents, for free names and its usual kinds.
+    if (target !== client)
+      target
+        .query<{ session: { agents: SheetAgent[] } }>({ query: WIDGET_AGENTS })
+        .then((result) => {
+          if (current() && result.data)
+            setOtherAgents(result.data.session.agents);
+        })
+        .catch(() => {
+          // The project list reports a machine that cannot be read.
+        });
+  }, [sheetClient, client, machineName]);
   useEffect(() => {
     alive.current = true;
     load();
@@ -224,6 +263,32 @@ export function NewSessionSheet({
     else choose(FOLDER, chosen);
   };
 
+  const chooseMachine = (id: string) => {
+    setChoosingMachine(false);
+    if (id === machineId) return;
+    // Projects, folders, kinds and names belong to one machine; the first
+    // task is kept.
+    const toActive = id === activeMachine?.id;
+    setMachineId(id);
+    setProjects(null);
+    setSupported([]);
+    setHomeFolder(null);
+    setCanTerminal(true);
+    setLoadError('');
+    setOtherAgents([]);
+    setWorkspaceId(toActive ? initialWorkspaceId : null);
+    setPicking(toActive ? !initialWorkspaceId : true);
+    setFolder(null);
+    setBrowsing(false);
+    setFilter('');
+    setKind('');
+    setShowMore(false);
+    setCustomName(null);
+    setSubmittedName(null);
+    setError('');
+    setOrphan(null);
+  };
+
   const begin = () => {
     submitting.current = true;
     dictation.cancel();
@@ -236,17 +301,31 @@ export function NewSessionSheet({
     submitting.current = false;
     if (!alive.current) return;
     setOrphan(paneId);
-    setError(startError(reason, terminal));
+    setError(startError(reason, terminal, machineName));
     setBusy(false);
   };
 
+  /** Open what started; a failed switch says where it started. */
+  const open = async (paneId: string, raw: boolean) => {
+    try {
+      await onOpen(paneId, raw, machineId);
+    } catch {
+      submitting.current = false;
+      if (!alive.current) return;
+      setError(switchFailed(machineName));
+      setBusy(false);
+    }
+  };
+
   const openTerminal = async () => {
-    if (!client || !project || submitting.current) return;
+    if (!sheetClient || !project || submitting.current) return;
     begin();
     const command = task.trim() ? task : '';
     let started: StartedTerminal;
     try {
-      const result = await client.mutate<{ startTerminal: StartedTerminal }>(
+      const result = await sheetClient.mutate<{
+        startTerminal: StartedTerminal;
+      }>(
         chosenFolder !== null
           ? {
               mutation: START_FOLDER_TERMINAL,
@@ -260,7 +339,7 @@ export function NewSessionSheet({
       failed(reason);
       return;
     }
-    const key = `${activeMachine?.id}/${started.paneId}`;
+    const key = `${machineId}/${started.paneId}`;
     if (command && !started.ready) {
       handOff(key, {
         draft: command,
@@ -272,12 +351,12 @@ export function NewSessionSheet({
       // Text, then Enter; neither is ever resent.
       let typed = false;
       try {
-        await client.mutate({
+        await sheetClient.mutate({
           mutation: SEND_TEXT,
           variables: { paneId: started.paneId, text: command },
         });
         typed = true;
-        await client.mutate({
+        await sheetClient.mutate({
           mutation: KEYS,
           variables: { target: started.paneId, keys: ['enter'], raw: true },
         });
@@ -294,11 +373,11 @@ export function NewSessionSheet({
         );
       }
     }
-    onOpen(started.paneId, true);
+    await open(started.paneId, true);
   };
 
   const startSession = async () => {
-    if (!client || !project || submitting.current) return;
+    if (!sheetClient || !project || submitting.current) return;
     begin();
     // Keep this name for any retry: if the first attempt did start, Herdr
     // rejects the duplicate instead of opening a second tab.
@@ -306,7 +385,9 @@ export function NewSessionSheet({
     const firstTask = task.trim() ? task : '';
     let started: StartedSession;
     try {
-      const result = await client.mutate<{ startSession: StartedSession }>({
+      const result = await sheetClient.mutate<{
+        startSession: StartedSession;
+      }>({
         ...(chosenFolder !== null
           ? {
               mutation: START_FOLDER_SESSION,
@@ -328,19 +409,19 @@ export function NewSessionSheet({
       const opened = openedPane(reason);
       if (opened?.code === 'agent_not_ready') {
         // Started, but stopped at a question (such as a trust prompt).
-        handOff(`${activeMachine?.id}/${opened.paneId}`, {
+        handOff(`${machineId}/${opened.paneId}`, {
           draft: firstTask,
           notice: `The agent started but is asking something before it is ready. Read the terminal and answer it first.${
             firstTask ? ' Your first task is in the box and was not sent.' : ''
           }`,
         });
-        onOpen(opened.paneId, false);
+        await open(opened.paneId, false);
         return;
       }
       failed(reason, opened?.paneId ?? null);
       return;
     }
-    const key = `${activeMachine?.id}/${started.paneId}`;
+    const key = `${machineId}/${started.paneId}`;
     if (firstTask && !started.ready) {
       handOff(key, {
         draft: firstTask,
@@ -350,7 +431,7 @@ export function NewSessionSheet({
     } else if (firstTask) {
       if (alive.current) setPhase('sending');
       try {
-        await client.mutate({
+        await sheetClient.mutate({
           mutation: PROMPT,
           variables: { target: started.paneId, text: firstTask },
         });
@@ -364,7 +445,7 @@ export function NewSessionSheet({
         });
       }
     }
-    onOpen(started.paneId, false);
+    await open(started.paneId, false);
   };
 
   const projectRow = (item: Project) => {
@@ -404,38 +485,86 @@ export function NewSessionSheet({
     );
   };
 
+  const machineRow = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Machine ${machineName}. Change machine`}
+      disabled={busy}
+      onPress={() => {
+        setChoosingMachine(true);
+        refreshStatuses();
+      }}
+      style={[s.item, s.row, s.selected, { paddingVertical: 10 }]}
+    >
+      <Laptop size={16} color={c.accent} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text numberOfLines={1} style={[s.body, { fontWeight: '700' }]}>
+          {machineName}
+        </Text>
+        <MachineStatusText status={statuses[machineId]} />
+      </View>
+      <Text style={[s.muted, { color: c.accent }]}>change</Text>
+    </Pressable>
+  );
+
   return (
     <Sheet
       visible
       title={
-        showPicker && browsing
-          ? 'choose a folder'
-          : showPicker
-            ? 'choose a project'
-            : 'new'
+        choosingMachine
+          ? 'choose a machine'
+          : showPicker && browsing
+            ? 'choose a folder'
+            : showPicker
+              ? 'choose a project'
+              : 'new'
       }
       onClose={() => {
         if (busy) return;
-        if (showPicker && browsing) setBrowsing(false);
+        if (choosingMachine) setChoosingMachine(false);
+        else if (showPicker && browsing) setBrowsing(false);
         else if (showPicker && project) setPicking(false);
         else onClose();
       }}
     >
-      {!!loadError && <Notice message={loadError} danger />}
-      {!projects && !loadError && (
+      {choosingMachine && (
+        <>
+          <Text style={s.muted}>
+            Where the new session or terminal starts. The home screen stays on{' '}
+            {activeMachine?.name ?? 'this machine'} until it starts.
+          </Text>
+          <MachinePicker
+            selectedId={machineId}
+            statuses={statuses}
+            disabled={busy}
+            onPick={chooseMachine}
+            onRefresh={refreshStatuses}
+            onManage={() => {
+              onClose();
+              router.push('/machines');
+            }}
+          />
+        </>
+      )}
+      {!choosingMachine && !(showPicker && browsing) && machineRow}
+      {!choosingMachine && !!loadError && <Notice message={loadError} danger />}
+      {!choosingMachine && !projects && !loadError && (
         <View style={{ height: 120 }}>
           <Loading label="finding your projects…" />
         </View>
       )}
-      {projects && showPicker && browsing && (
-        <FolderBrowser onChoose={chooseFolder} />
+      {!choosingMachine && projects && showPicker && browsing && (
+        <FolderBrowser
+          client={sheetClient}
+          machineName={machineName}
+          onChoose={chooseFolder}
+        />
       )}
-      {projects && showPicker && !browsing && (
+      {!choosingMachine && projects && showPicker && !browsing && (
         <>
           <Text style={s.muted}>
-            Projects open in Herdr on {activeMachine?.name ?? 'your computer'},
-            your home folder, or any other folder. Each new session or terminal
-            gets its own tab.
+            Projects open in Herdr on {machineName}, your home folder, or any
+            other folder. Each new session or terminal gets its own tab.
           </Text>
           {projects.length > 6 && (
             <Field
@@ -450,7 +579,7 @@ export function NewSessionSheet({
             {/* Right under the home folder, whatever the project filter. */}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Browse folders on your computer"
+              accessibilityLabel={`Browse folders on ${machineName}`}
               onPress={() => setBrowsing(true)}
               style={({ pressed }) => [
                 s.item,
@@ -471,7 +600,7 @@ export function NewSessionSheet({
                 >
                   {workspaceId === FOLDER && folder
                     ? folder.label
-                    : 'any folder on your computer'}
+                    : `any folder on ${machineName}`}
                 </Text>
               </View>
               <ChevronRight size={16} color={c.dim} />
@@ -483,7 +612,7 @@ export function NewSessionSheet({
           </View>
         </>
       )}
-      {projects && !showPicker && project && (
+      {!choosingMachine && projects && !showPicker && project && (
         <>
           <Pressable
             accessibilityRole="button"
@@ -666,11 +795,11 @@ export function NewSessionSheet({
           <Text style={s.muted}>
             {chosenFolder !== null
               ? terminal
-                ? `Opens ${folder?.label} on your computer in its own Herdr workspace (a new tab if it is already open there) with a plain shell.`
-                : `Opens ${folder?.label} on your computer in its own Herdr workspace (a new tab if it is already open there) and starts ${chosenKind || 'the agent'} there.`
+                ? `Opens ${folder?.label} on ${machineName} in its own Herdr workspace (a new tab if it is already open there) with a plain shell.`
+                : `Opens ${folder?.label} on ${machineName} in its own Herdr workspace (a new tab if it is already open there) and starts ${chosenKind || 'the agent'} there.`
               : terminal
-                ? `Opens a new tab in ${place} on your computer with a plain shell.`
-                : `Opens a new tab in ${place} on your computer and starts ${chosenKind || 'the agent'} there.`}{' '}
+                ? `Opens a new tab in ${place} on ${machineName} with a plain shell.`
+                : `Opens a new tab in ${place} on ${machineName} and starts ${chosenKind || 'the agent'} there.`}{' '}
             Your other agents keep running untouched.
           </Text>
           {unsupported && <Notice message={OUTDATED_BRIDGE} danger />}
@@ -685,12 +814,12 @@ export function NewSessionSheet({
                 // Keep the typed task in Type mode (no Enter): it was meant
                 // for an agent, so it must never run as a shell command.
                 if (task.trim())
-                  handOff(`${activeMachine?.id}/${orphan}`, {
+                  handOff(`${machineId}/${orphan}`, {
                     draft: task,
                     notice: '',
                     mode: 'type',
                   });
-                onOpen(orphan, true);
+                void open(orphan, true);
               }}
             />
           )}
